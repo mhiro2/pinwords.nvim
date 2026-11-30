@@ -325,6 +325,9 @@ function M.clear(slot)
   local entry = state.get_slots()[slot]
   state.clear_slot(slot)
   matcher.clear_slot_globally(slot)
+  if next(state.get_slots()) == nil then
+    jump.teardown()
+  end
 
   if entry and type(entry.pattern) == "string" then
     flash_feedback(entry.pattern)
@@ -378,6 +381,7 @@ function M.clear_all()
   ensure_modules()
   state.clear_all()
   matcher.clear_all_globally()
+  jump.teardown()
 end
 
 ---Return a deep copy of all currently pinned slots.
@@ -454,6 +458,7 @@ function M.teardown()
 
   matcher.clear_all_globally()
   commands.teardown()
+  jump.teardown()
 
   local grep = package.loaded["pinwords.grep"]
   if grep then
