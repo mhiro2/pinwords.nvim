@@ -23,6 +23,7 @@ local bench_modules = {
   "bench.bench_jump",
   "bench.bench_cword",
   "bench.bench_symbol",
+  "bench.bench_redraw",
 }
 
 local helpers = require("bench.bench_helpers")

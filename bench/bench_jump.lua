@@ -1,6 +1,7 @@
 local h = require("bench.bench_helpers")
 local jump = require("pinwords.jump")
 local matcher = require("pinwords.matcher")
+local pattern = require("pinwords.pattern")
 local state = require("pinwords.state")
 
 local M = {}
@@ -12,8 +13,9 @@ local function pin_words(words)
   for i, word in ipairs(words) do
     state.set_slot(i, {
       raw = word.raw,
-      pattern = (word.case_sensitive and "\\V\\C\\<" or "\\V\\c\\<") .. word.raw .. "\\>",
+      pattern = pattern.build(word.raw, { whole_word = true, case_sensitive = word.case_sensitive }),
       hl_group = "PinWord" .. i,
+      whole_word = true,
       case_sensitive = word.case_sensitive,
     })
     state.touch_slot(i)
@@ -106,6 +108,18 @@ function M.run()
   )
   table.insert(results, bench_large("jump.next  " .. large .. " wrap", { 2 }, { target }, { 3, 0 }, jump.next))
   table.insert(results, bench_large("jump.next  " .. large .. " no match", {}, { target }, { 1, 0 }, jump.next))
+
+  -- Every slot pinned: the jump has to look for all of them at once, which is
+  -- where the per-pattern scan cost multiplies.
+  local nine = {}
+  for i = 1, 9 do
+    nine[i] = { raw = i == 1 and "target" or ("missing" .. i), case_sensitive = false }
+  end
+  table.insert(
+    results,
+    bench_large("jump.next  " .. large .. " slots=9 sparse", { LARGE_LINES / 2 }, nine, { 1, 0 }, jump.next)
+  )
+  table.insert(results, bench_large("jump.next  " .. large .. " slots=9 no match", {}, nine, { 1, 0 }, jump.next))
 
   vim.notify = orig_notify
   h.teardown()
