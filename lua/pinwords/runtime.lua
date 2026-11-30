@@ -21,11 +21,8 @@ local config = {
   build_pattern = function(raw)
     return raw
   end,
-  cword_debounce_ms = 50,
+  cword_debounce_ms = 0,
 }
-
----@type table<integer, boolean>
-local pending_reapply_wins = {}
 
 ---@param args table|nil
 ---@return integer
@@ -37,30 +34,23 @@ local function resolve_autocmd_win(args)
   return win
 end
 
----@param win integer
----@return nil
-local function reapply_window(win)
-  matcher.reapply_all_for_window(win)
-  cword.reapply_for_window(win)
-end
-
 ---@return nil
 local function reapply_all_windows()
   cword.cleanup_stale_windows()
   for _, win in ipairs(vim.api.nvim_list_wins()) do
-    reapply_window(win)
+    cword.reapply_for_window(win)
   end
 end
 
--- Single drop point for all per-window state when a window is closed. The
--- window's matches die with it, so we only release our bookkeeping: cword
--- timers/enabled flags, flash match+timer, and the shared window store
--- (matcher match_ids + cword entry).
+-- Single drop point for all per-window state when a window is closed: cword
+-- timers/enabled flags, the flash timer, the shared window store and the
+-- matcher's per-window entries.
 ---@param win integer
 ---@return nil
 local function cleanup_window(win)
   cword.handle_win_closed(win)
   flash.clear_for_window(win)
+  matcher.forget_window(win)
   state.clear_win_state(win)
 end
 
@@ -90,7 +80,8 @@ function M.setup(opts)
     end
   end
 
-  pending_reapply_wins = {}
+  matcher.setup()
+  matcher.refresh()
   cword.configure({
     build_pattern = config.build_pattern,
     debounce_ms = config.cword_debounce_ms,
@@ -99,19 +90,12 @@ function M.setup(opts)
 
   local group = vim.api.nvim_create_augroup(config.augroup_name, { clear = true })
 
+  -- The cursor word depends on the window's buffer and cursor, which may
+  -- have changed while the window was not current.
   vim.api.nvim_create_autocmd({ "BufWinEnter", "WinEnter" }, {
     group = group,
     callback = function(args)
-      local win = resolve_autocmd_win(args)
-      if pending_reapply_wins[win] then
-        return
-      end
-      pending_reapply_wins[win] = true
-      vim.schedule(function()
-        pending_reapply_wins[win] = nil
-      end)
-
-      reapply_window(win)
+      cword.reapply_for_window(resolve_autocmd_win(args))
     end,
   })
 
@@ -126,6 +110,13 @@ function M.setup(opts)
     group = group,
     callback = function()
       highlight.apply(config.slots, config.colors)
+    end,
+  })
+
+  vim.api.nvim_create_autocmd({ "BufUnload", "BufWipeout" }, {
+    group = group,
+    callback = function(args)
+      matcher.forget_buffer(args.buf)
     end,
   })
 
@@ -154,7 +145,6 @@ end
 function M.teardown()
   cword.teardown()
   pcall(vim.api.nvim_del_augroup_by_name, config.augroup_name)
-  pending_reapply_wins = {}
 end
 
 return M

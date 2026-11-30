@@ -1,6 +1,6 @@
 local h = require("bench.bench_helpers")
 local jump = require("pinwords.jump")
-local matcher = require("pinwords.matcher")
+local pattern = require("pinwords.pattern")
 local state = require("pinwords.state")
 
 local M = {}
@@ -12,8 +12,9 @@ local function pin_words(words)
   for i, word in ipairs(words) do
     state.set_slot(i, {
       raw = word.raw,
-      pattern = (word.case_sensitive and "\\V\\C\\<" or "\\V\\c\\<") .. word.raw .. "\\>",
+      pattern = pattern.build(word.raw, { whole_word = true, case_sensitive = word.case_sensitive }),
       hl_group = "PinWord" .. i,
+      whole_word = true,
       case_sensitive = word.case_sensitive,
     })
     state.touch_slot(i)
@@ -46,10 +47,42 @@ local function bench_large(name, target_lines, words, cursor, jump_fn)
   setup_large_buffer(target_lines)
   pin_words(words)
 
+  -- Index the buffer and sweep the garbage of building it, so the numbers
+  -- show repeated jumps; the build itself is measured by bench_first_jump.
+  vim.api.nvim_win_set_cursor(0, cursor)
+  jump_fn()
+  collectgarbage("collect")
+
   local stats = h.measure(function()
     vim.api.nvim_win_set_cursor(0, cursor)
     jump_fn()
   end, 20)
+
+  return { name = name, stats = stats }
+end
+
+---First jump after an edit, which re-indexes the buffer.
+---@param name string
+---@param words { raw: string, case_sensitive: boolean }[]
+---@return { name: string, stats: table }
+local function bench_first_jump(name, words)
+  h.teardown()
+  require("pinwords").setup({})
+  setup_large_buffer({ LARGE_LINES / 2 })
+  pin_words(words)
+
+  local stats = h.measure(
+    function()
+      jump.next()
+    end,
+    20,
+    {
+      setup = function()
+        vim.api.nvim_buf_set_lines(0, 0, 1, false, { "lorem ipsum edited" })
+        vim.api.nvim_win_set_cursor(0, { 1, 0 })
+      end,
+    }
+  )
 
   return { name = name, stats = stats }
 end
@@ -62,8 +95,6 @@ function M.run()
     require("pinwords").setup({ slots = num_slots })
     h.setup_buffer_with_content()
     h.fill_slots(num_slots)
-    local win = vim.api.nvim_get_current_win()
-    matcher.reapply_all_for_window(win)
     vim.api.nvim_win_set_cursor(0, { 1, 0 })
 
     local stats = h.measure(function()
@@ -106,6 +137,20 @@ function M.run()
   )
   table.insert(results, bench_large("jump.next  " .. large .. " wrap", { 2 }, { target }, { 3, 0 }, jump.next))
   table.insert(results, bench_large("jump.next  " .. large .. " no match", {}, { target }, { 1, 0 }, jump.next))
+
+  -- Every slot pinned: the jump has to look for all of them at once, which is
+  -- where the per-pattern scan cost multiplies.
+  local nine = {}
+  for i = 1, 9 do
+    nine[i] = { raw = i == 1 and "target" or ("missing" .. i), case_sensitive = false }
+  end
+  table.insert(
+    results,
+    bench_large("jump.next  " .. large .. " slots=9 sparse", { LARGE_LINES / 2 }, nine, { 1, 0 }, jump.next)
+  )
+  table.insert(results, bench_large("jump.next  " .. large .. " slots=9 no match", {}, nine, { 1, 0 }, jump.next))
+  table.insert(results, bench_first_jump("jump.next  " .. large .. " slots=1 after edit", { target }))
+  table.insert(results, bench_first_jump("jump.next  " .. large .. " slots=9 after edit", nine))
 
   vim.notify = orig_notify
   h.teardown()

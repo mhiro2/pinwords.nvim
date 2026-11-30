@@ -160,28 +160,4 @@ T["toggle is alias for set without slot"] = function()
   MiniTest.expect.equality(slots[1].raw, "foo")
 end
 
-T["set never errors even if matchadd fails"] = function()
-  helpers.setup_buffer({ "foo bar", "baz" })
-
-  local pinwords = require("pinwords")
-  local orig_matchadd = vim.fn.matchadd
-  vim.fn.matchadd = function()
-    error("matchadd failed")
-  end
-
-  local ok, err = pcall(function()
-    helpers.with_notify_override(function(notified)
-      local ok_set = pcall(pinwords.set, 1)
-      MiniTest.expect.equality(ok_set, true)
-      MiniTest.expect.equality(#notified > 0, true)
-    end)
-  end)
-
-  vim.fn.matchadd = orig_matchadd
-
-  if not ok then
-    error(err)
-  end
-end
-
 return T

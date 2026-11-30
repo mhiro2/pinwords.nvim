@@ -138,7 +138,7 @@ require("pinwords").setup({
 | `enabled` | boolean | `true` | Enables/disables flash feedback. |
 | `timeout_ms` | integer | `120` | Flash duration in milliseconds. `0` clears on the next event loop tick. |
 | `hl_group` | string | `PinWordFlash` | Highlight group used for flash. |
-| `priority` | integer | `250` | Match priority for flash highlighting. |
+| `priority` | integer | `250` | Extmark priority of the flash highlight (pinned words use `210`, the cursor word `205`). |
 
 Default `PinWordFlash` is linked to `IncSearch`.
 
@@ -386,6 +386,11 @@ PinWordFlash
 Fully customizable via standard highlight overrides. Groups you define yourself
 (e.g. `vim.api.nvim_set_hl(0, "PinWord1", { ... })`) are preserved; groups defined
 by the plugin are refreshed whenever `setup()` is called again or the colorscheme changes.
+
+Highlights are drawn as extmarks with priority `210` for pinned words and `205` for the
+cursor word, above treesitter, semantic tokens, diagnostics and LSP references;
+`hlsearch` and the Visual selection still show on top. Only the part of a line being
+drawn is searched, so very long lines such as minified files stay fast.
 
 ## 📦 Requirements
 

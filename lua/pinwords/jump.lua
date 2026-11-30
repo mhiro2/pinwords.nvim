@@ -1,18 +1,11 @@
+local index = require("pinwords.jump.index")
 local state = require("pinwords.state")
 
 local M = {}
 
----@class PinwordsJumpGroup
----@field case_sensitive boolean
----@field bodies string[]
-
----Collect the pinned slots to jump through, grouped by case sensitivity.
----Vim applies `\c`/`\C` to the whole pattern, so slots that differ in case
----sensitivity cannot share one alternation; everything else is merged so the
----buffer is scanned at most once per group instead of once per slot.
 ---@param slot? integer
----@return PinwordsJumpGroup[]
-local function get_search_groups(slot)
+---@return PinwordsSlot[]
+local function selected_entries(slot)
   local slots = state.get_slots()
 
   local slot_numbers
@@ -23,82 +16,14 @@ local function get_search_groups(slot)
     table.sort(slot_numbers)
   end
 
-  ---@type table<boolean, string[]>
-  local bodies_by_case = {}
+  local entries = {}
   for _, slot_number in ipairs(slot_numbers) do
     local entry = slots[slot_number]
     if type(entry) == "table" and type(entry.pattern) == "string" and entry.pattern ~= "" then
-      local case_sensitive = entry.case_sensitive == true
-      local bodies = bodies_by_case[case_sensitive]
-      if not bodies then
-        bodies = {}
-        bodies_by_case[case_sensitive] = bodies
-      end
-      -- Strip the `\V\c` / `\V\C` prefix so bodies can be joined under one prefix.
-      bodies[#bodies + 1] = (entry.pattern:gsub("^\\V\\[cC]", ""))
+      entries[#entries + 1] = entry
     end
   end
-
-  local groups = {}
-  for _, case_sensitive in ipairs({ true, false }) do
-    local bodies = bodies_by_case[case_sensitive]
-    if bodies then
-      groups[#groups + 1] = { case_sensitive = case_sensitive, bodies = bodies }
-    end
-  end
-  return groups
-end
-
--- Upper bound on a joined pattern so long pinned strings cannot push the
--- alternation past Vim's pattern length limit (E339). A group that exceeds it
--- is split into several patterns, which still beats one search per slot.
-local MAX_PATTERN_BYTES = 4096
-
----@param prefix string
----@param bodies string[]
----@return string
-local function join_bodies(prefix, bodies)
-  if #bodies == 1 then
-    return prefix .. bodies[1]
-  end
-  return prefix .. "\\(" .. table.concat(bodies, "\\|") .. "\\)"
-end
-
----Turn one group into as few patterns as the length limit allows.
----@param group PinwordsJumpGroup
----@return string[]
-local function group_patterns(group)
-  local prefix = group.case_sensitive and "\\V\\C" or "\\V\\c"
-
-  local patterns = {}
-  local chunk = {}
-  local chunk_bytes = 0
-
-  for _, body in ipairs(group.bodies) do
-    -- +2 covers the "\|" separator each additional body needs.
-    if #chunk > 0 and chunk_bytes + #body + 2 > MAX_PATTERN_BYTES then
-      patterns[#patterns + 1] = join_bodies(prefix, chunk)
-      chunk = {}
-      chunk_bytes = 0
-    end
-    chunk[#chunk + 1] = body
-    chunk_bytes = chunk_bytes + #body + 2
-  end
-
-  if #chunk > 0 then
-    patterns[#patterns + 1] = join_bodies(prefix, chunk)
-  end
-  return patterns
-end
-
----@param slot? integer
----@return string[]
-local function get_search_patterns(slot)
-  local patterns = {}
-  for _, group in ipairs(get_search_groups(slot)) do
-    vim.list_extend(patterns, group_patterns(group))
-  end
-  return patterns
+  return entries
 end
 
 ---@param pos table
@@ -191,13 +116,14 @@ local function scan_toward(direction, patterns, flags, last_line)
   end
 end
 
----Find the nearest match ahead of (or behind) the cursor, wrapping around the
----buffer edge when there is none. The wrapped scan only covers the lines
----between the opposite edge and the cursor, which the first scan never saw.
+---Regex search for slots the literal index cannot match exactly. Finds the
+---nearest match ahead of (or behind) the cursor, wrapping around the buffer
+---edge when there is none; the wrapped scan only covers the lines between the
+---opposite edge and the cursor, which the first scan never saw.
 ---@param direction "forward"|"backward"
 ---@param patterns string[]
----@return integer[]|nil
-local function find_next_pos(direction, patterns)
+---@return integer[]|nil pos 1-based line and 1-based column
+local function regex_next_pos(direction, patterns)
   local forward = direction == "forward"
   local view = vim.fn.winsaveview()
   local cursor_line = view.lnum
@@ -218,15 +144,102 @@ local function find_next_pos(direction, patterns)
   return pos
 end
 
+---@class PinwordsJumpPlan
+---@field idx? PinwordsJumpIndex absent when every slot needs regex search
+---@field hit_lists PinwordsJumpHits[]
+---@field patterns string[] slots left to regex search
+
+---@param entries PinwordsSlot[]
+---@return PinwordsJumpPlan
+local function plan(entries)
+  local literal, patterns = {}, {}
+  for _, entry in ipairs(entries) do
+    local spec = index.literal_spec(entry)
+    if spec then
+      literal[#literal + 1] = { entry = entry, spec = spec }
+    else
+      patterns[#patterns + 1] = entry.pattern
+    end
+  end
+  if #literal == 0 then
+    return { hit_lists = {}, patterns = patterns }
+  end
+
+  local idx = index.get(vim.api.nvim_get_current_buf())
+  local pinned = {}
+  for _, entry in pairs(state.get_slots()) do
+    pinned[index.key(entry)] = true
+  end
+  index.retain(idx, pinned)
+
+  local hit_lists = {}
+  for _, item in ipairs(literal) do
+    local hits = index.hits(idx, item.entry, item.spec)
+    if hits then
+      hit_lists[#hit_lists + 1] = hits
+    else
+      patterns[#patterns + 1] = item.entry.pattern
+    end
+  end
+  return { idx = idx, hit_lists = hit_lists, patterns = patterns }
+end
+
+---@param jump_plan PinwordsJumpPlan
 ---@param direction "forward"|"backward"
----@param patterns string[]
+---@return integer[]|nil pos 1-based line and 0-based byte column
+local function find_next_pos(jump_plan, direction)
+  local forward = direction == "forward"
+  local idx = jump_plan.idx
+  if not idx then
+    local pos = regex_next_pos(direction, jump_plan.patterns)
+    return pos and { pos[1], pos[2] - 1 }
+  end
+
+  local cursor_pos = vim.api.nvim_win_get_cursor(0)
+  local cursor = index.offset_of(idx, cursor_pos[1], cursor_pos[2])
+
+  -- Distance travelled from the cursor, counting a wrap around the buffer
+  -- edge; a hit at the cursor itself is reached only after a full wrap.
+  local total = #idx.text + 1
+  local function distance(offset)
+    local d = forward and offset - cursor or cursor - offset
+    return d > 0 and d or d + total
+  end
+
+  local best
+  for _, hits in ipairs(jump_plan.hit_lists) do
+    local offset = index.next_hit(idx, hits, cursor, forward)
+    if offset and (not best or distance(offset) < distance(best)) then
+      best = offset
+    end
+  end
+
+  if #jump_plan.patterns > 0 then
+    local pos = regex_next_pos(direction, jump_plan.patterns)
+    if pos then
+      local offset = index.offset_of(idx, pos[1], pos[2] - 1)
+      if not best or distance(offset) < distance(best) then
+        best = offset
+      end
+    end
+  end
+
+  if not best then
+    return nil
+  end
+  local lnum, col = index.position_of(idx, best)
+  return { lnum, col }
+end
+
+---@param direction "forward"|"backward"
+---@param jump_plan PinwordsJumpPlan
 ---@param count integer
 ---@return boolean
-local function do_search(direction, patterns, count)
+local function do_search(direction, jump_plan, count)
   local found = false
 
   for _ = 1, count do
-    local pos = find_next_pos(direction, patterns)
+    local pos = find_next_pos(jump_plan, direction)
     if not pos then
       break
     end
@@ -236,7 +249,7 @@ local function do_search(direction, patterns, count)
       -- so keys typed after the jump would act on the original position.
       vim.cmd("normal! m'")
     end
-    vim.api.nvim_win_set_cursor(0, { pos[1], pos[2] - 1 })
+    vim.api.nvim_win_set_cursor(0, pos)
     found = true
   end
 
@@ -247,13 +260,14 @@ end
 ---@param slot? integer
 ---@return boolean success
 local function jump(direction, slot)
-  local patterns = get_search_patterns(slot)
-  if #patterns == 0 then
+  local entries = selected_entries(slot)
+  if #entries == 0 then
+    index.clear()
     vim.notify("pinwords: no pinned words to jump to", vim.log.levels.INFO)
     return false
   end
 
-  local found = do_search(direction, patterns, vim.v.count1)
+  local found = do_search(direction, plan(entries), vim.v.count1)
   if not found then
     vim.notify("pinwords: no more matches", vim.log.levels.INFO)
     return false
@@ -272,6 +286,12 @@ end
 ---@return boolean success
 function M.prev(slot)
   return jump("backward", slot)
+end
+
+---Drop the cached buffer index, e.g. once nothing is pinned.
+---@return nil
+function M.teardown()
+  index.clear()
 end
 
 return M

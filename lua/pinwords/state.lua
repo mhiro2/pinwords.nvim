@@ -7,11 +7,9 @@
 
 ---@class PinwordsCwordState
 ---@field enabled boolean
----@field match_id? integer
 ---@field pattern? string
 
 ---@class PinwordsWinState
----@field match_ids table<integer, integer>
 ---@field cword PinwordsCwordState
 
 ---@class PinwordsGlobalState
@@ -107,6 +105,12 @@ end
 ---@return PinwordsWinState
 function M.get_win_state(win)
   return window_state.get(win)
+end
+
+---@param win integer
+---@return PinwordsWinState|nil
+function M.find_win_state(win)
+  return window_state.find(win)
 end
 
 ---@param win integer

@@ -1,14 +1,24 @@
 local M = {}
 
+---@class PinwordsBenchMeasureOpts
+---@field warmup? integer  untimed runs before measuring (default 5)
+---@field setup? fun()     untimed preparation run before every call of fn
+
 --- Run fn `iterations` times, return stats in nanoseconds.
---- Discards 5 warmup iterations before measuring.
+--- Warmup runs are discarded, and `opts.setup` runs outside the timed region so
+--- an operation that consumes its own precondition (such as clearing) can be
+--- measured on its own.
 ---@param fn function
 ---@param iterations? integer
+---@param opts? PinwordsBenchMeasureOpts
 ---@return { total_ns: integer, mean_ns: number, min_ns: integer, max_ns: integer, iterations: integer }
-function M.measure(fn, iterations)
+function M.measure(fn, iterations, opts)
   iterations = iterations or 100
+  opts = opts or {}
+  local setup = opts.setup or function() end
 
-  for _ = 1, 5 do
+  for _ = 1, opts.warmup or 5 do
+    setup()
     fn()
   end
 
@@ -17,6 +27,7 @@ function M.measure(fn, iterations)
   local total_ns = 0
 
   for _ = 1, iterations do
+    setup()
     local start = vim.uv.hrtime()
     fn()
     local elapsed = vim.uv.hrtime() - start
@@ -89,7 +100,7 @@ function M.fill_slots(n)
   state.flush_sync()
 end
 
---- Close extra windows, clear matches and state.
+--- Close extra windows and clear state.
 function M.teardown()
   local wins = vim.api.nvim_list_wins()
   for i = #wins, 2, -1 do
@@ -97,7 +108,6 @@ function M.teardown()
       vim.api.nvim_win_close(wins[i], true)
     end
   end
-  vim.fn.clearmatches()
   require("pinwords.state").clear_all()
   require("pinwords.state").flush_sync()
 end

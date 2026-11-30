@@ -191,8 +191,9 @@ local function build_entry(raw, slot, opts)
 end
 
 ---@param pattern_text string|nil
+---@param raw string pinned text the pattern was built from
 ---@return nil
-local function flash_feedback(pattern_text)
+local function flash_feedback(pattern_text, raw)
   if type(pattern_text) ~= "string" or pattern_text == "" then
     return
   end
@@ -202,7 +203,7 @@ local function flash_feedback(pattern_text)
     return
   end
 
-  flash.flash_pattern(win, pattern_text)
+  flash.flash_pattern(win, pattern_text, raw)
 end
 
 ---Initialize pinwords with optional configuration.
@@ -262,7 +263,7 @@ local function apply_slot(raw, slot, opts)
   local entry = build_entry(raw, slot, opts)
   state.set_slot(slot, entry)
   state.touch_slot(slot)
-  matcher.apply_slot_globally(slot, entry)
+  matcher.refresh()
 end
 
 ---Pin a word to a slot. If slot is nil, auto-allocate.
@@ -284,7 +285,7 @@ function M.set(slot, opts)
       return
     end
     apply_slot(raw, slot, opts)
-    flash_feedback(pattern_text)
+    flash_feedback(pattern_text, raw)
     return
   end
 
@@ -310,7 +311,7 @@ function M.set(slot, opts)
   end
 
   apply_slot(raw, auto_slot, opts)
-  flash_feedback(pattern_text)
+  flash_feedback(pattern_text, raw)
 end
 
 ---Clear the pinned word in the given slot.
@@ -324,10 +325,13 @@ function M.clear(slot)
 
   local entry = state.get_slots()[slot]
   state.clear_slot(slot)
-  matcher.clear_slot_globally(slot)
+  matcher.refresh()
+  if next(state.get_slots()) == nil then
+    jump.teardown()
+  end
 
   if entry and type(entry.pattern) == "string" then
-    flash_feedback(entry.pattern)
+    flash_feedback(entry.pattern, entry.raw)
   end
 end
 
@@ -377,7 +381,8 @@ end
 function M.clear_all()
   ensure_modules()
   state.clear_all()
-  matcher.clear_all_globally()
+  matcher.refresh()
+  jump.teardown()
 end
 
 ---Return a deep copy of all currently pinned slots.
@@ -452,8 +457,9 @@ function M.teardown()
   runtime.teardown()
   flash.clear_all()
 
-  matcher.clear_all_globally()
+  matcher.teardown()
   commands.teardown()
+  jump.teardown()
 
   local grep = package.loaded["pinwords.grep"]
   if grep then

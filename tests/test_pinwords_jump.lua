@@ -272,7 +272,7 @@ T["jump_next preserves mixed case sensitivity per slot"] = function()
   MiniTest.expect.equality(vim.api.nvim_win_get_cursor(0)[2], 4) -- Wrap to "Foo", not "foo"
 end
 
-T["jump_next visits merged slots in buffer order with whole-word bodies"] = function()
+T["jump_next visits every slot in buffer order with whole-word bodies"] = function()
   helpers.setup_buffer({ "qux bar foobar foo", "baz" })
   vim.api.nvim_win_set_cursor(0, { 1, 0 })
 
@@ -298,7 +298,7 @@ T["jump_next visits merged slots in buffer order with whole-word bodies"] = func
   MiniTest.expect.equality(vim.api.nvim_win_get_cursor(0), { 1, 4 })
 end
 
-T["jump_next still works when pinned text is too long for one pattern"] = function()
+T["jump_next handles very long pinned text"] = function()
   local long_a = string.rep("a", 3000)
   local long_b = string.rep("b", 3000)
   helpers.setup_buffer({ long_a, long_b })
@@ -553,6 +553,209 @@ T["failed jump adds no jumplist entry"] = function()
   -- Leave the line so a recorded entry would not be merged with the cursor.
   vim.api.nvim_win_set_cursor(0, { 1, 0 })
   MiniTest.expect.equality(#vim.fn.getjumplist()[1], 0)
+end
+
+---Expect jump_next/jump_prev on `slot` to land where `searchpos()` with the
+---slot's own pattern does, from every cursor position in the buffer.
+---@param slot integer
+local function expect_jumps_match_searchpos(slot)
+  local pinwords = require("pinwords")
+  local pattern_text = pinwords.list()[slot].pattern
+  local lines = vim.api.nvim_buf_get_lines(0, 0, -1, false)
+
+  for lnum, line in ipairs(lines) do
+    for col = 0, math.max(#line - 1, 0) do
+      local byte = line:byte(col + 1)
+      if not byte or byte < 0x80 or byte >= 0xC0 then
+        for _, case in ipairs({ { pinwords.jump_next, "nw" }, { pinwords.jump_prev, "nbw" } }) do
+          vim.api.nvim_win_set_cursor(0, { lnum, col })
+          local start = vim.api.nvim_win_get_cursor(0)
+          local expected = vim.fn.searchpos(pattern_text, case[2])
+          local found = case[1](slot)
+
+          local label = ("%s from %s"):format(case[2], vim.inspect(start))
+          if expected[1] == 0 then
+            MiniTest.expect.equality({ label, found }, { label, false })
+          else
+            MiniTest.expect.equality(
+              { label, vim.api.nvim_win_get_cursor(0) },
+              { label, { expected[1], expected[2] - 1 } }
+            )
+          end
+        end
+      end
+    end
+  end
+end
+
+---@param codepoint integer
+---@return string
+local function u(codepoint)
+  return vim.fn.nr2char(codepoint)
+end
+
+local searchpos_cases = {
+  { "CJK and emoji neighbors", { "一foo foo一 😀foo foo😀 foo" }, "foo", {} },
+  { "latin-1 neighbors", { "éfoo fooé " .. u(0xA0) .. "foo" .. u(0xA0) .. " foo" }, "foo", {} },
+  { "composing character after a hit", { "foo" .. u(0x301) .. " foo xfoo" .. u(0x301) .. "foo foo" }, "foo", {} },
+  {
+    "composing character after a partial hit",
+    { "foo" .. u(0x301) .. " foo xfoo" .. u(0x301) .. "foo" },
+    "foo",
+    { whole_word = false },
+  },
+  {
+    "composing characters inside the pinned text",
+    { "x a" .. u(0x301) .. u(0x300) .. " a" .. u(0x301) .. " a" },
+    "a" .. u(0x301),
+    { case_sensitive = true, whole_word = false },
+  },
+  { "composing character at a line start", { u(0x301) .. "foo foo" }, "foo", {} },
+  {
+    "composing character after a line break",
+    { "xfoo", u(0x301) .. "bar", "foo" },
+    "foo\n",
+    { whole_word = false },
+  },
+  { "composing character before a hit", { "a" .. u(0x301) .. "foo foo" }, "foo", {} },
+  { "overlapping hits", { "aaaa aa", "aaa" }, "aa", { whole_word = false } },
+  { "case folding", { "FOO foo fOo xFoo" }, "Foo", {} },
+  { "case-sensitive non-ASCII", { "日本語 日本 にほん日本" }, "日本", { case_sensitive = true } },
+  { "case-insensitive non-ASCII", { "ärger ÄRGER Ärger xärger" }, "Ärger", {} },
+  { "kelvin sign folds onto k", { u(0x212A) .. "ey key KEY" }, "key", {} },
+  { "long s folds onto s", { u(0x17F) .. "et set SET" }, "set", {} },
+  { "symbol at an end", { "x-foo -foo foo- -foox" }, "-foo", {} },
+  { "multi-line text", { "foo", "bar foo", "bar", "foo" }, "foo\nbar", { whole_word = false } },
+  { "text ending in a line break", { "bar", "x", "bar" }, "bar\n", { whole_word = false } },
+  { "tabs and empty lines", { "\tfoo\t", "", "foo" }, "foo", {} },
+}
+
+for _, case in ipairs(searchpos_cases) do
+  T["jump matches searchpos: " .. case[1]] = function()
+    helpers.setup_buffer(case[2])
+    local opts = vim.tbl_extend("force", { raw = case[3] }, case[4])
+    require("pinwords").set(1, opts)
+    expect_jumps_match_searchpos(1)
+  end
+end
+
+T["jump matches searchpos after 'iskeyword' changes"] = function()
+  helpers.setup_buffer({ "xfoo-bar foo-bar foo-barx foo" })
+  vim.opt_local.iskeyword:append("-")
+  require("pinwords").set(1, { raw = "foo-bar" })
+  expect_jumps_match_searchpos(1)
+
+  vim.opt_local.iskeyword:remove("-")
+  expect_jumps_match_searchpos(1)
+end
+
+T["jump matches searchpos when only lower-case letters are keyword characters"] = function()
+  helpers.setup_buffer({ "x FOO foo Foo xfoo" })
+  vim.opt_local.iskeyword = "97-122"
+  require("pinwords").set(1, { raw = "foo" })
+  expect_jumps_match_searchpos(1)
+end
+
+T["jump matches searchpos with overlapping hits when 'cpoptions' lacks c"] = function()
+  helpers.setup_buffer({ "aaaa aa", "aaa" })
+  local saved = vim.o.cpoptions
+  vim.opt.cpoptions:remove("c")
+  local ok, err = pcall(function()
+    require("pinwords").set(1, { raw = "aa", whole_word = false })
+    expect_jumps_match_searchpos(1)
+  end)
+  vim.o.cpoptions = saved
+  if not ok then
+    error(err, 0)
+  end
+end
+
+T["literal index leaves case folding beyond ASCII to regex search"] = function()
+  helpers.setup_buffer({ "key Ärger" })
+  local index = require("pinwords.jump.index")
+  local pinwords = require("pinwords")
+  pinwords.set(1, { raw = "key" })
+  pinwords.set(2, { raw = "Ärger" })
+  pinwords.set(3, { raw = "Ärger", case_sensitive = true })
+  local slots = pinwords.list()
+
+  MiniTest.expect.equality(index.literal_spec(slots[1]) ~= nil, true)
+  MiniTest.expect.equality(index.literal_spec(slots[2]), nil)
+  MiniTest.expect.equality(index.literal_spec(slots[3]) ~= nil, true)
+
+  local spec = index.literal_spec(slots[1])
+  local idx = index.get(vim.api.nvim_get_current_buf())
+  MiniTest.expect.equality(index.hits(idx, slots[1], spec) ~= nil, true)
+
+  -- KELVIN SIGN folds onto "k", so a buffer holding one needs the regex search.
+  vim.api.nvim_buf_set_lines(0, 0, -1, false, { "key " .. u(0x212A) .. "ey" })
+  idx = index.get(vim.api.nvim_get_current_buf())
+  MiniTest.expect.equality(index.hits(idx, slots[1], spec), nil)
+end
+
+T["literal index drops matches of slots that are no longer pinned"] = function()
+  helpers.setup_buffer({ "foo bar" })
+  local index = require("pinwords.jump.index")
+  local pinwords = require("pinwords")
+  pinwords.set(1, { raw = "foo" })
+  pinwords.jump_next()
+  local old_key = index.key(pinwords.list()[1])
+
+  pinwords.set(1, { raw = "bar" })
+  pinwords.jump_next()
+
+  local idx = index.get(vim.api.nvim_get_current_buf())
+  MiniTest.expect.equality(idx.hits[old_key], nil)
+  MiniTest.expect.equality(idx.hits[index.key(pinwords.list()[1])] ~= nil, true)
+end
+
+T["clearing every pin releases the literal index"] = function()
+  helpers.setup_buffer({ "foo bar" })
+  local index = require("pinwords.jump.index")
+  local pinwords = require("pinwords")
+  pinwords.set(1, { raw = "foo" })
+  pinwords.jump_next()
+  local idx = index.get(vim.api.nvim_get_current_buf())
+
+  pinwords.clear(1)
+  MiniTest.expect.equality(index.get(vim.api.nvim_get_current_buf()) == idx, false)
+end
+
+T["jump sees edits made after the previous jump"] = function()
+  helpers.setup_buffer({ "foo x", "y" })
+  local pinwords = require("pinwords")
+  pinwords.set(1, { raw = "foo" })
+
+  MiniTest.expect.equality(pinwords.jump_next(), true)
+  MiniTest.expect.equality(vim.api.nvim_win_get_cursor(0), { 1, 0 })
+
+  vim.api.nvim_buf_set_lines(0, 1, 2, false, { "y foo" })
+  vim.api.nvim_win_set_cursor(0, { 1, 0 })
+  MiniTest.expect.equality(pinwords.jump_next(), true)
+  MiniTest.expect.equality(vim.api.nvim_win_get_cursor(0), { 2, 2 })
+end
+
+T["jump mixes index and regex slots at window edges"] = function()
+  helpers.setup_buffer(filler_lines(1000, {
+    [128] = "foo",
+    [129] = "Ärger",
+    [500] = "ärger foo",
+  }))
+  vim.api.nvim_win_set_cursor(0, { 1, 0 })
+
+  local pinwords = require("pinwords")
+  pinwords.set(1, { raw = "Ärger" })
+  pinwords.set(2, { raw = "foo" })
+
+  for _, pos in ipairs({ { 128, 0 }, { 129, 0 }, { 500, 0 }, { 500, 7 }, { 128, 0 } }) do
+    MiniTest.expect.equality(pinwords.jump_next(), true)
+    MiniTest.expect.equality(vim.api.nvim_win_get_cursor(0), pos)
+  end
+
+  for _, pos in ipairs({ { 500, 7 }, { 500, 0 }, { 129, 0 }, { 128, 0 }, { 500, 7 } }) do
+    MiniTest.expect.equality(pinwords.jump_prev(), true)
+    MiniTest.expect.equality(vim.api.nvim_win_get_cursor(0), pos)
+  end
 end
 
 return T

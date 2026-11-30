@@ -395,7 +395,6 @@ T["get_win_state returns valid win state"] = function()
   local win_state = state.get_win_state(win)
 
   MiniTest.expect.equality(type(win_state), "table")
-  MiniTest.expect.equality(type(win_state.match_ids), "table")
   MiniTest.expect.equality(type(win_state.cword), "table")
   MiniTest.expect.equality(win_state.cword.enabled, false)
 end
@@ -406,16 +405,13 @@ T["set_win_state stores window state"] = function()
 
   local state = require("pinwords.state")
   local new_state = {
-    match_ids = { [1] = 123 },
-    cword = { enabled = true, match_id = 456, pattern = "test" },
+    cword = { enabled = true, pattern = "test" },
   }
 
   state.set_win_state(win, new_state)
 
   local retrieved = state.get_win_state(win)
-  MiniTest.expect.equality(retrieved.match_ids[1], 123)
   MiniTest.expect.equality(retrieved.cword.enabled, true)
-  MiniTest.expect.equality(retrieved.cword.match_id, 456)
   MiniTest.expect.equality(retrieved.cword.pattern, "test")
 end
 
@@ -428,7 +424,6 @@ T["get_win_state initializes missing fields"] = function()
 
   local win_state = state.get_win_state(win)
 
-  MiniTest.expect.equality(type(win_state.match_ids), "table")
   MiniTest.expect.equality(type(win_state.cword), "table")
   MiniTest.expect.equality(win_state.cword.enabled, false)
 end
@@ -439,7 +434,6 @@ T["get_win_state fixes invalid cword.enabled"] = function()
 
   local state = require("pinwords.state")
   state.set_win_state(win, {
-    match_ids = {},
     cword = {},
   })
 
@@ -454,15 +448,26 @@ T["clear_win_state drops window state"] = function()
 
   local state = require("pinwords.state")
   state.set_win_state(win, {
-    match_ids = { [1] = 123 },
-    cword = { enabled = true, match_id = 456, pattern = "test" },
+    cword = { enabled = true, pattern = "test" },
   })
 
   state.clear_win_state(win)
+  MiniTest.expect.equality(state.find_win_state(win), nil)
 
   local win_state = state.get_win_state(win)
-  MiniTest.expect.equality(next(win_state.match_ids), nil)
   MiniTest.expect.equality(win_state.cword.enabled, false)
+  MiniTest.expect.equality(win_state.cword.pattern, nil)
+end
+
+T["find_win_state does not create state"] = function()
+  helpers.setup_buffer({ "test" })
+  local win = vim.api.nvim_get_current_win()
+
+  local state = require("pinwords.state")
+  state.clear_win_state(win)
+
+  MiniTest.expect.equality(state.find_win_state(win), nil)
+  MiniTest.expect.equality(state.find_win_state(win), nil)
 end
 
 T["init_global_state loads existing state"] = function()
@@ -675,7 +680,6 @@ T["set_win_state does not error on invalid window"] = function()
   MiniTest.expect.equality(vim.api.nvim_win_is_valid(fake_win), false)
 
   local ok = pcall(state.set_win_state, fake_win, {
-    match_ids = {},
     cword = { enabled = false },
   })
   MiniTest.expect.equality(ok, true)

@@ -24,21 +24,12 @@ function M.create_test_set()
       pre_case = function()
         M.close_extra_windows()
         vim.cmd("enew!")
-        -- Clear any stray matchadd entries that are not tracked in pinwords state.
-        vim.fn.clearmatches()
+        -- Drop flashes, cursor-word state and timers left by the previous case.
+        require("pinwords").teardown()
 
         -- Clear global state before setup to ensure clean state per test
         require("pinwords.state").clear_all()
         require("pinwords").setup({})
-
-        -- Reset window-local cword state.
-        -- It can leak across cases because it's kept in module-local tables
-        -- (the shared window store and the cword runtime) for the reused window.
-        local win = vim.api.nvim_get_current_win()
-        local win_state = require("pinwords.state").get_win_state(win)
-        if win_state.cword and win_state.cword.enabled then
-          require("pinwords").cword_toggle()
-        end
       end,
     },
   })
@@ -68,10 +59,11 @@ function M.open_hsplit()
   return M.open_split("below")
 end
 
+---Highlight drawn for `group` in the current window, as { group, pattern }.
 ---@param group string
----@return table|nil
+---@return PinwordsHighlight|nil
 function M.find_match(group)
-  for _, match in ipairs(vim.fn.getmatches()) do
+  for _, match in ipairs(require("pinwords.matcher").active_matches(vim.api.nvim_get_current_win())) do
     if match.group == group then
       return match
     end
@@ -100,12 +92,12 @@ function M.feed_keys(keys)
   vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(keys, true, false, true), "xt", false)
 end
 
+---Number of highlights drawn in the current window, flashes excluded.
 ---@return integer
 function M.match_count()
   local count = 0
-  for _, match in ipairs(vim.fn.getmatches()) do
-    local group = match.group
-    if type(group) ~= "string" or not group:match("^PinWordFlash") then
+  for _, match in ipairs(require("pinwords.matcher").active_matches(vim.api.nvim_get_current_win())) do
+    if not match.group:match("^PinWordFlash") then
       count = count + 1
     end
   end
