@@ -21,7 +21,7 @@ local config = {
   build_pattern = function(raw)
     return raw
   end,
-  cword_debounce_ms = 50,
+  cword_debounce_ms = 0,
 }
 
 ---@param args table|nil

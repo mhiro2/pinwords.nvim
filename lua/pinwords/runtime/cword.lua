@@ -12,7 +12,7 @@ local config = {
   build_pattern = function(raw)
     return raw
   end,
-  debounce_ms = 50,
+  debounce_ms = 0,
 }
 
 ---@type table<integer, boolean>
