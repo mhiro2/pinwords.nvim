@@ -69,6 +69,13 @@ function M.boundaries_of(raw, pattern_text)
   return M.word_boundaries(raw)
 end
 
+---Escape text for use as a literal under `\V`.
+---@param text string
+---@return string
+function M.escape(text)
+  return escape_literal(text)
+end
+
 ---@param raw string
 ---@param opts PinwordsPatternOpts
 ---@return string

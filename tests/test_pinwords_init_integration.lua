@@ -105,35 +105,22 @@ T["setup with reduced slots prunes existing pins"] = function()
   MiniTest.expect.equality(match5, nil)
 end
 
-T["setup reapplies matches to all windows"] = function()
+T["pins reach windows opened without autocmds"] = function()
   helpers.setup_buffer({ "foo bar" })
 
   local pinwords = require("pinwords")
   pinwords.set(1, { raw = "foo" })
 
-  -- Windows opened without autocmds never received the pin.
-  local pinned_win = vim.api.nvim_get_current_win()
   vim.cmd("noautocmd vsplit")
   vim.cmd("noautocmd split")
   local wins = vim.api.nvim_list_wins()
   MiniTest.expect.equality(#wins, 3)
   for _, win in ipairs(wins) do
-    if win ~= pinned_win then
-      local missing = vim.api.nvim_win_call(win, function()
-        return helpers.find_match("PinWord1")
-      end)
-      MiniTest.expect.equality(missing, nil)
-    end
-  end
-
-  pinwords.setup({ slots = 3 })
-
-  for _, win in ipairs(vim.api.nvim_list_wins()) do
     local match = vim.api.nvim_win_call(win, function()
       return helpers.find_match("PinWord1")
     end)
     MiniTest.expect.equality(match.pattern, "\\V\\c\\<foo\\>")
-    MiniTest.expect.equality(match.priority, 10)
+    MiniTest.expect.equality(match.priority, require("pinwords.matcher").PIN_PRIORITY)
   end
 end
 
@@ -314,63 +301,30 @@ T["setup after teardown recreates autocmds and commands"] = function()
   vim.cmd("PinWord 1")
   MiniTest.expect.equality(pinwords.list()[1].raw, "foo")
 
-  -- The recreated BufWinEnter/WinEnter handler reaches a window opened afterwards.
   vim.cmd("noautocmd vsplit")
-  MiniTest.expect.equality(helpers.find_match("PinWord1"), nil)
-  vim.api.nvim_exec_autocmds("WinEnter", {})
   MiniTest.expect.equality(helpers.find_match("PinWord1").pattern, "\\V\\c\\<foo\\>")
-end
-
-T["setup deduplicates reapply across BufWinEnter and WinEnter"] = function()
-  helpers.setup_buffer({ "foo bar" })
-
-  local pinwords = require("pinwords")
-  pinwords.setup()
-
-  local matcher = require("pinwords.matcher")
-  local original_reapply = matcher.reapply_all_for_window
-  local reapply_calls = 0
-
-  matcher.reapply_all_for_window = function(win)
-    reapply_calls = reapply_calls + 1
-    return original_reapply(win)
-  end
-
-  local ok, err = pcall(vim.cmd, "new")
-  matcher.reapply_all_for_window = original_reapply
-
-  if not ok then
-    error(err)
-  end
-  MiniTest.expect.equality(reapply_calls, 1)
 end
 
 T["setup window-enter callback falls back to the current window without win field"] = function()
   helpers.setup_buffer({ "foo bar" })
 
   local pinwords = require("pinwords")
-  pinwords.set(1, { raw = "foo" })
-
   local autocmds = vim.api.nvim_get_autocmds({ group = "PinWords", event = "WinEnter" })
   MiniTest.expect.equality(#autocmds, 1)
   local window_enter_callback = autocmds[1].callback
 
-  local state = require("pinwords.state")
   local other_win = vim.api.nvim_get_current_win()
   vim.cmd("noautocmd vsplit")
   local current_win = vim.api.nvim_get_current_win()
+  pinwords.cword_toggle()
+  vim.api.nvim_win_call(other_win, pinwords.cword_toggle)
 
   ---@param win integer
-  local function drop_matches(win)
-    vim.api.nvim_win_call(win, vim.fn.clearmatches)
-    state.clear_win_state(win)
-  end
-
-  ---@param win integer
-  ---@return table|nil
-  local function pin_match(win)
+  ---@return string|nil
+  local function cword_pattern(win)
     return vim.api.nvim_win_call(win, function()
-      return helpers.find_match("PinWord1")
+      local match = helpers.find_match("PinWordCword")
+      return match and match.pattern
     end)
   end
 
@@ -378,17 +332,20 @@ T["setup window-enter callback falls back to the current window without win fiel
     { event = "WinEnter", buf = vim.api.nvim_get_current_buf(), match = "" },
     { event = "WinEnter", buf = vim.api.nvim_get_current_buf() },
   }) do
-    drop_matches(current_win)
-    drop_matches(other_win)
-    -- Let the per-window dedup guard from the previous call expire.
-    vim.wait(20, function()
-      return false
+    -- Move both cursors without CursorMoved so only the callback can update.
+    vim.cmd("noautocmd call cursor(1, 5)")
+    vim.api.nvim_win_call(other_win, function()
+      vim.cmd("noautocmd call cursor(1, 5)")
     end)
 
     window_enter_callback(args)
 
-    MiniTest.expect.equality(pin_match(current_win).pattern, "\\V\\c\\<foo\\>")
-    MiniTest.expect.equality(pin_match(other_win), nil)
+    MiniTest.expect.equality(cword_pattern(current_win), "\\V\\c\\<bar\\>")
+    MiniTest.expect.equality(cword_pattern(other_win), "\\V\\c\\<foo\\>")
+
+    vim.cmd("noautocmd call cursor(1, 1)")
+    window_enter_callback(args)
+    MiniTest.expect.equality(cword_pattern(current_win), "\\V\\c\\<foo\\>")
   end
 end
 

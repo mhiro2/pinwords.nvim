@@ -1,348 +1,364 @@
 local MiniTest = require("mini.test")
-local helpers = require("tests.test_helpers")
 
-local T = helpers.create_test_set()
+-- Drawing is checked in a child Neovim: decoration providers only run when
+-- the screen is really redrawn, which the test runner's own instance does not
+-- do reliably while it is still starting up.
+local child = MiniTest.new_child_neovim()
 
-T["apply_slot_for_window adds match to window"] = function()
-  helpers.setup_buffer({ "foo bar", "baz" })
-  local win = vim.api.nvim_get_current_win()
-  local matcher = require("pinwords.matcher")
-  local state = require("pinwords.state")
-
-  local entry = {
-    raw = "foo",
-    pattern = "\\V\\c\\<foo\\>",
-    hl_group = "PinWord1",
-  }
-
-  matcher.apply_slot_for_window(win, 1, entry)
-
-  local win_state = state.get_win_state(win)
-  MiniTest.expect.equality(type(win_state.match_ids[1]), "number")
-
-  local match = helpers.find_match("PinWord1")
-  MiniTest.expect.equality(match ~= nil, true)
-  MiniTest.expect.equality(match.pattern, "\\V\\c\\<foo\\>")
-end
-
-T["apply_slot_for_window replaces existing match"] = function()
-  helpers.setup_buffer({ "foo bar", "baz" })
-  local win = vim.api.nvim_get_current_win()
-  local matcher = require("pinwords.matcher")
-  local state = require("pinwords.state")
-
-  local entry1 = {
-    raw = "foo",
-    pattern = "\\V\\c\\<foo\\>",
-    hl_group = "PinWord1",
-  }
-  local entry2 = {
-    raw = "bar",
-    pattern = "\\V\\c\\<bar\\>",
-    hl_group = "PinWord1",
-  }
-
-  matcher.apply_slot_for_window(win, 1, entry1)
-  local win_state1 = state.get_win_state(win)
-  local first_id = win_state1.match_ids[1]
-  MiniTest.expect.equality(type(first_id), "number")
-
-  matcher.apply_slot_for_window(win, 1, entry2)
-  local win_state2 = state.get_win_state(win)
-  local second_id = win_state2.match_ids[1]
-  MiniTest.expect.equality(type(second_id), "number")
-  MiniTest.expect.equality(first_id ~= second_id, true)
-
-  local match = helpers.find_match("PinWord1")
-  MiniTest.expect.equality(match.pattern, "\\V\\c\\<bar\\>")
-end
-
-T["reapply_all_for_window rebuilds missing and stale slot matches"] = function()
-  local state = require("pinwords.state")
-  local cases = {
-    -- The window missed a pin: slot 2's match is gone.
-    function(win_state)
-      vim.fn.matchdelete(win_state.match_ids[2])
-      win_state.match_ids[2] = nil
-    end,
-    -- The window missed an unpin: a slot 5 match is still around.
-    function(win_state)
-      win_state.match_ids[5] = vim.fn.matchadd("PinWord5", "stale")
-    end,
-  }
-
-  for _, break_window in ipairs(cases) do
-    vim.fn.clearmatches()
-    helpers.setup_buffer({ "foo bar baz" })
-
-    local pinwords = require("pinwords")
-    pinwords.clear_all()
-    pinwords.set(1, { raw = "foo" })
-    pinwords.set(2, { raw = "bar" })
-    pinwords.set(3, { raw = "baz" })
-
-    local win = vim.api.nvim_get_current_win()
-    local win_state = state.get_win_state(win)
-    break_window(win_state)
-    state.set_win_state(win, win_state)
-
-    require("pinwords.matcher").reapply_all_for_window(win)
-
-    local ids = state.get_win_state(win).match_ids
-    local slots = vim.tbl_keys(ids)
-    table.sort(slots)
-    MiniTest.expect.equality(slots, { 1, 2, 3 })
-    MiniTest.expect.equality(helpers.find_match("PinWord5"), nil)
-    MiniTest.expect.equality(helpers.match_count(), 3)
-    for slot, raw in ipairs({ "foo", "bar", "baz" }) do
-      local match = helpers.find_match("PinWord" .. slot)
-      MiniTest.expect.equality(match.id, ids[slot])
-      MiniTest.expect.equality(match.pattern, "\\V\\c\\<" .. raw .. "\\>")
+-- Installed in the child: redraw and record the highlights pinwords draws as
+-- sorted, distinct { row, col, end_col, group, priority } spans of `buf`.
+-- Flashes are left out unless `with_flash` is set.
+local RECORDER = [[
+_G.drawn = function(buf, with_flash)
+  if buf == nil or buf == vim.NIL then
+    buf = vim.api.nvim_get_current_buf()
+  end
+  local ns = vim.api.nvim_get_namespaces().pinwords
+  local seen, list = {}, {}
+  local orig = vim.api.nvim_buf_set_extmark
+  vim.api.nvim_buf_set_extmark = function(b, mark_ns, row, col, opts)
+    -- An end-of-line cell is recorded as a zero-width span of "eol <group>".
+    local group = opts.hl_group or ("eol " .. opts.virt_text[1][2])
+    local end_col = opts.end_col or col
+    if mark_ns == ns and b == buf and (with_flash or not group:find("PinWordFlash", 1, true)) then
+      local key = table.concat({ row, col, end_col, group }, ":")
+      if not seen[key] then
+        seen[key] = true
+        list[#list + 1] = { row, col, end_col, group, opts.priority }
+      end
     end
+    return orig(b, mark_ns, row, col, opts)
   end
-end
-
-T["reapply_all_for_window with invalid window does nothing"] = function()
-  helpers.setup_buffer({ "foo bar" })
-
-  local pinwords = require("pinwords")
-  pinwords.set(1)
-
-  local matcher = require("pinwords.matcher")
-  local ok = pcall(matcher.reapply_all_for_window, 99999)
-  MiniTest.expect.equality(ok, true)
-
-  local match = helpers.find_match("PinWord1")
-  MiniTest.expect.equality(match ~= nil, true)
-end
-
-T["apply_slot_globally applies to all valid buffers"] = function()
-  helpers.setup_buffer({ "foo bar" })
-  helpers.open_vsplit()
-
-  local matcher = require("pinwords.matcher")
-  local entry = {
-    raw = "foo",
-    pattern = "\\V\\c\\<foo\\>",
-    hl_group = "PinWord1",
-  }
-
-  matcher.apply_slot_globally(1, entry)
-
-  for _, win in ipairs(vim.api.nvim_list_wins()) do
-    local match = vim.api.nvim_win_call(win, function()
-      return helpers.find_match("PinWord1")
-    end)
-    MiniTest.expect.equality(match ~= nil, true)
+  local ok, err = pcall(vim.cmd, "redraw!")
+  vim.api.nvim_buf_set_extmark = orig
+  if not ok then
+    error(err)
   end
-end
-
-T["clear_slot_globally removes slot from all windows"] = function()
-  helpers.setup_buffer({ "foo bar" })
-  helpers.open_vsplit()
-
-  local pinwords = require("pinwords")
-  pinwords.set(1)
-
-  local matcher = require("pinwords.matcher")
-  matcher.clear_slot_globally(1)
-
-  for _, win in ipairs(vim.api.nvim_list_wins()) do
-    local match = vim.api.nvim_win_call(win, function()
-      return helpers.find_match("PinWord1")
-    end)
-    MiniTest.expect.equality(match, nil)
-  end
-
-  local state = require("pinwords.state")
-  for _, win in ipairs(vim.api.nvim_list_wins()) do
-    local win_state = state.get_win_state(win)
-    MiniTest.expect.equality(win_state.match_ids[1], nil)
-  end
-end
-
-T["clear_all_globally removes all matches from all windows"] = function()
-  helpers.setup_buffer({ "foo bar baz" })
-  helpers.open_vsplit()
-
-  local pinwords = require("pinwords")
-  pinwords.set(1)
-  pinwords.set(2)
-  pinwords.set(3)
-
-  MiniTest.expect.equality(helpers.match_count() > 0, true)
-
-  local matcher = require("pinwords.matcher")
-  matcher.clear_all_globally()
-
-  for _, win in ipairs(vim.api.nvim_list_wins()) do
-    local count = vim.api.nvim_win_call(win, function()
-      return helpers.match_count()
-    end)
-    MiniTest.expect.equality(count, 0)
-  end
-
-  local state = require("pinwords.state")
-  for _, win in ipairs(vim.api.nvim_list_wins()) do
-    local win_state = state.get_win_state(win)
-    MiniTest.expect.equality(next(win_state.match_ids), nil)
-  end
-end
-
-T["apply_cword_for_window adds cword match"] = function()
-  helpers.setup_buffer({ "foo bar", "baz" })
-  local win = vim.api.nvim_get_current_win()
-  local matcher = require("pinwords.matcher")
-
-  local id = matcher.apply_cword_for_window(win, nil, "\\V\\c\\<foo\\>")
-
-  MiniTest.expect.equality(type(id), "number")
-
-  local match = helpers.find_match("PinWordCword")
-  MiniTest.expect.equality(match ~= nil, true)
-  MiniTest.expect.equality(match.pattern, "\\V\\c\\<foo\\>")
-end
-
----@param id integer
----@return table|nil
-local function find_match_by_id(id)
-  for _, match in ipairs(vim.fn.getmatches()) do
-    if match.id == id then
-      return match
+  table.sort(list, function(a, b)
+    if a[1] ~= b[1] then
+      return a[1] < b[1]
     end
-  end
-  return nil
-end
-
----@return integer
-local function cword_match_count()
-  local count = 0
-  for _, match in ipairs(vim.fn.getmatches()) do
-    if match.group == "PinWordCword" then
-      count = count + 1
+    if a[2] ~= b[2] then
+      return a[2] < b[2]
     end
-  end
-  return count
-end
-
-T["apply_cword_for_window replaces the previous cword match"] = function()
-  helpers.setup_buffer({ "foo bar", "baz" })
-  local win = vim.api.nvim_get_current_win()
-  local matcher = require("pinwords.matcher")
-
-  local id1 = matcher.apply_cword_for_window(win, nil, "\\V\\c\\<foo\\>")
-  local id2 = matcher.apply_cword_for_window(win, id1, "\\V\\c\\<bar\\>")
-
-  MiniTest.expect.equality(type(id2), "number")
-  MiniTest.expect.equality(id1 ~= id2, true)
-  MiniTest.expect.equality(find_match_by_id(id1), nil)
-  MiniTest.expect.equality(find_match_by_id(id2).pattern, "\\V\\c\\<bar\\>")
-  MiniTest.expect.equality(cword_match_count(), 1)
-end
-
-T["delete_match_id_for_window removes only the given match"] = function()
-  helpers.setup_buffer({ "foo bar", "baz" })
-  local win = vim.api.nvim_get_current_win()
-  local matcher = require("pinwords.matcher")
-
-  local keep = vim.fn.matchadd("PinWord1", "bar")
-  local id = matcher.apply_cword_for_window(win, nil, "\\V\\c\\<foo\\>")
-
-  matcher.delete_match_id_for_window(win, id)
-
-  MiniTest.expect.equality(find_match_by_id(id), nil)
-  MiniTest.expect.equality(find_match_by_id(keep) ~= nil, true)
-end
-
-T["clear_cword_for_window removes cword state and match"] = function()
-  helpers.setup_buffer({ "foo bar", "baz" })
-  local win = vim.api.nvim_get_current_win()
-  local matcher = require("pinwords.matcher")
-  local state = require("pinwords.state")
-
-  local id = matcher.apply_cword_for_window(win, nil, "\\V\\c\\<foo\\>")
-  local win_state = state.get_win_state(win)
-  win_state.cword = {
-    enabled = true,
-    match_id = id,
-    pattern = "\\V\\c\\<foo\\>",
-  }
-  state.set_win_state(win, win_state)
-
-  local match_before = helpers.find_match("PinWordCword")
-  MiniTest.expect.equality(match_before ~= nil, true)
-
-  matcher.clear_cword_for_window(win)
-
-  local final_state = state.get_win_state(win)
-  MiniTest.expect.equality(final_state.cword.match_id, nil)
-  MiniTest.expect.equality(final_state.cword.pattern, nil)
-  MiniTest.expect.equality(find_match_by_id(id), nil)
-  MiniTest.expect.equality(cword_match_count(), 0)
-end
-
-T["clear_cword_for_window with no cword state does nothing"] = function()
-  helpers.setup_buffer({ "foo bar", "baz" })
-  local win = vim.api.nvim_get_current_win()
-  local matcher = require("pinwords.matcher")
-
-  local ok = pcall(matcher.clear_cword_for_window, win)
-  MiniTest.expect.equality(ok, true)
-end
-
-T["apply_slot_for_window handles matchadd failure gracefully"] = function()
-  helpers.setup_buffer({ "foo bar", "baz" })
-  local win = vim.api.nvim_get_current_win()
-  local matcher = require("pinwords.matcher")
-  local state = require("pinwords.state")
-
-  local orig_matchadd = vim.fn.matchadd
-  vim.fn.matchadd = function()
-    error("matchadd failed")
-  end
-
-  helpers.with_notify_override(function(notified)
-    local entry = {
-      raw = "foo",
-      pattern = "\\V\\c\\<foo\\>",
-      hl_group = "PinWord1",
-    }
-
-    local ok = pcall(matcher.apply_slot_for_window, win, 1, entry)
-    MiniTest.expect.equality(ok, true)
-    MiniTest.expect.equality(#notified > 0, true)
-
-    local win_state = state.get_win_state(win)
-    MiniTest.expect.equality(win_state.match_ids[1], nil)
+    return a[4] < b[4]
   end)
-
-  vim.fn.matchadd = orig_matchadd
+  return list
 end
 
-T["apply_slot_for_window handles non-numeric matchadd return"] = function()
-  helpers.setup_buffer({ "foo bar", "baz" })
-  local win = vim.api.nvim_get_current_win()
-  local matcher = require("pinwords.matcher")
-  local state = require("pinwords.state")
-
-  local orig_matchadd = vim.fn.matchadd
-  vim.fn.matchadd = function()
-    return "invalid"
+---A line far wider than the window, with `word` at the given byte columns.
+_G.long_line = function(width, cols, word)
+  local chars = {}
+  for i = 1, width do
+    chars[i] = "."
   end
+  for _, col in ipairs(cols) do
+    for i = 1, #word do
+      chars[col + i] = word:sub(i, i)
+    end
+  end
+  return table.concat(chars)
+end
+]]
 
-  local entry = {
-    raw = "foo",
-    pattern = "\\V\\c\\<foo\\>",
-    hl_group = "PinWord1",
-  }
+local T = MiniTest.new_set({
+  hooks = {
+    pre_case = function()
+      child.restart({ "-u", "tests/minimal_init.lua" })
+      child.lua(RECORDER)
+      child.lua([[require("pinwords").setup({ flash = { enabled = false } })]])
+    end,
+    post_once = child.stop,
+  },
+})
 
-  local ok = pcall(matcher.apply_slot_for_window, win, 1, entry)
-  MiniTest.expect.equality(ok, true)
+---@param lines string[]
+local function set_lines(lines)
+  child.api.nvim_buf_set_lines(0, 0, -1, false, lines)
+end
 
-  local win_state = state.get_win_state(win)
-  MiniTest.expect.equality(win_state.match_ids[1], nil)
+---@param slot integer
+---@param opts table
+local function pin(slot, opts)
+  child.lua("require('pinwords').set(...)", { slot, opts })
+end
 
-  vim.fn.matchadd = orig_matchadd
+---@param buf? integer
+---@return table[]
+local function drawn(buf)
+  return child.lua_get("_G.drawn(...)", { buf or vim.NIL })
+end
+
+---Spans without their priorities.
+---@param buf? integer
+---@return table[]
+local function spans(buf)
+  local list = drawn(buf)
+  for _, span in ipairs(list) do
+    span[5] = nil
+  end
+  return list
+end
+
+---@param lines_fn_args table arguments for _G.long_line in the child
+local function set_long_line(lines_fn_args)
+  child.lua("vim.api.nvim_buf_set_lines(0, 0, -1, false, { _G.long_line(...) })", lines_fn_args)
+end
+
+T["pinned words are drawn with whole-word and case rules"] = function()
+  set_lines({ "foo foobar xfoo FOO", "Bar bar" })
+  pin(1, { raw = "foo" })
+  pin(2, { raw = "bar", case_sensitive = true, whole_word = false })
+
+  MiniTest.expect.equality(spans(), {
+    { 0, 0, 3, "PinWord1" },
+    { 0, 7, 10, "PinWord2" },
+    { 0, 16, 19, "PinWord1" },
+    { 1, 4, 7, "PinWord2" },
+  })
+end
+
+T["pins draw above other decorations and the cursor word"] = function()
+  set_lines({ "foo" })
+  pin(1, { raw = "foo" })
+  child.lua("require('pinwords').cword_toggle()")
+
+  local pin_priority = child.lua_get("require('pinwords.matcher').PIN_PRIORITY")
+  local cword_priority = child.lua_get("require('pinwords.matcher').CWORD_PRIORITY")
+  MiniTest.expect.equality(drawn(), {
+    { 0, 0, 3, "PinWord1", pin_priority },
+    { 0, 0, 3, "PinWordCword", cword_priority },
+  })
+  MiniTest.expect.equality(pin_priority > cword_priority, true)
+  MiniTest.expect.equality(cword_priority > child.lua_get("vim.hl.priorities.user"), true)
+end
+
+T["pins reach every window, including ones opened later"] = function()
+  set_lines({ "foo" })
+  local first_buf = child.api.nvim_get_current_buf()
+  pin(1, { raw = "foo" })
+
+  child.cmd("noautocmd vsplit")
+  child.cmd("noautocmd new")
+  set_lines({ "x foo" })
+  local other_buf = child.api.nvim_get_current_buf()
+
+  MiniTest.expect.equality(spans(first_buf), { { 0, 0, 3, "PinWord1" } })
+  MiniTest.expect.equality(spans(other_buf), { { 0, 2, 5, "PinWord1" } })
+end
+
+T["clearing a pin stops drawing it"] = function()
+  set_lines({ "foo bar" })
+  pin(1, { raw = "foo" })
+  pin(2, { raw = "bar" })
+  MiniTest.expect.equality(#spans(), 2)
+
+  child.lua("require('pinwords').clear(1)")
+  MiniTest.expect.equality(spans(), { { 0, 4, 7, "PinWord2" } })
+
+  child.lua("require('pinwords').clear_all()")
+  MiniTest.expect.equality(spans(), {})
+end
+
+T["edits and 'iskeyword' changes are drawn on the next redraw"] = function()
+  set_lines({ "foo bar", "foo-bar" })
+  pin(1, { raw = "foo" })
+  MiniTest.expect.equality(spans(), { { 0, 0, 3, "PinWord1" }, { 1, 0, 3, "PinWord1" } })
+
+  child.api.nvim_buf_set_lines(0, 0, 1, false, { "bar foo" })
+  MiniTest.expect.equality(spans(), { { 0, 4, 7, "PinWord1" }, { 1, 0, 3, "PinWord1" } })
+
+  child.lua("vim.opt_local.iskeyword:append('-')")
+  MiniTest.expect.equality(spans(), { { 0, 4, 7, "PinWord1" } })
+end
+
+T["pinned text spanning lines is drawn on each line it covers"] = function()
+  set_lines({ "x foo", "bar y", "foo", "baz", "foo", "bar" })
+  pin(1, { raw = "foo\nbar", whole_word = false })
+
+  MiniTest.expect.equality(spans(), {
+    { 0, 2, 5, "PinWord1" },
+    { 0, 5, 5, "eol PinWord1" },
+    { 1, 0, 3, "PinWord1" },
+    { 4, 0, 3, "PinWord1" },
+    { 4, 3, 3, "eol PinWord1" },
+    { 5, 0, 3, "PinWord1" },
+  })
+end
+
+T["line breaks covered by pinned text keep the 'listchars' eol glyph"] = function()
+  set_lines({ "foo", "bar" })
+  child.wo.list = true
+  child.wo.listchars = "eol:$"
+  pin(1, { raw = "foo\nbar", whole_word = false })
+  child.lua("require('pinwords.flash').clear_all()")
+
+  local screenshot = child.get_screenshot()
+  MiniTest.expect.equality(screenshot.text[1][4], "$")
+  MiniTest.expect.equality(screenshot.attr[1][4], screenshot.attr[1][1])
+end
+
+T["each buffer is matched with its own 'iskeyword'"] = function()
+  set_lines({ "foo-bar" })
+  child.cmd("noautocmd vnew")
+  set_lines({ "foo-bar" })
+  local dashed = child.api.nvim_get_current_buf()
+  child.lua("vim.opt_local.iskeyword:append('-')")
+  child.cmd("noautocmd wincmd l")
+  local plain = child.api.nvim_get_current_buf()
+  pin(1, { raw = "foo" })
+
+  MiniTest.expect.equality(spans(plain), { { 0, 0, 3, "PinWord1" } })
+  MiniTest.expect.equality(spans(dashed), {})
+end
+
+T["pinned text spanning lines highlights the line breaks it covers"] = function()
+  set_lines({ "foo", "", "bar" })
+  pin(1, { raw = "foo\n\nbar", whole_word = false })
+  child.lua("require('pinwords.flash').clear_all()")
+
+  local attr = child.get_screenshot().attr
+  local plain = attr[3][5]
+  -- "foo" and its line break, the blank line's break, then "bar".
+  MiniTest.expect.equality({ attr[1][1] ~= plain, attr[1][4] ~= plain, attr[1][5] }, { true, true, plain })
+  MiniTest.expect.equality({ attr[2][1] ~= plain, attr[2][2] }, { true, plain })
+  MiniTest.expect.equality({ attr[3][3] ~= plain, attr[3][4] }, { true, plain })
+end
+
+T["pinned text spanning lines keeps its word boundaries"] = function()
+  set_lines({ "xfoo", "bar", "a foo", "barx", "a foo", "bar z" })
+  pin(1, { raw = "foo\nbar" })
+
+  MiniTest.expect.equality(spans(), {
+    { 4, 2, 5, "PinWord1" },
+    { 4, 5, 5, "eol PinWord1" },
+    { 5, 0, 3, "PinWord1" },
+  })
+end
+
+T["a long line is searched only around what is on screen"] = function()
+  local far = 100000
+  set_long_line({ 200000, { 10, far, far + 40, 190000 }, "foo" })
+  child.wo.wrap = false
+  pin(1, { raw = "foo" })
+  child.api.nvim_win_set_cursor(0, { 1, far })
+  child.cmd("normal! zs")
+
+  MiniTest.expect.equality(spans(), {
+    { 0, far, far + 3, "PinWord1" },
+    { 0, far + 40, far + 43, "PinWord1" },
+  })
+end
+
+T["a match crossing the right edge of the screen is still drawn"] = function()
+  local width = child.api.nvim_win_get_width(0)
+  -- "foo" starts on the last visible column and continues off screen.
+  set_long_line({ 50000, { width - 1 }, "foo" })
+  child.wo.wrap = false
+  pin(1, { raw = "foo" })
+
+  MiniTest.expect.equality(spans(), { { 0, width - 1, width + 2, "PinWord1" } })
+end
+
+T["the screen edge is not mistaken for a word boundary"] = function()
+  local far = 100000
+  -- "xfoo" straddles the left screen edge once scrolled.
+  set_long_line({ 200000, { far - 1 }, "xfoo" })
+  child.wo.wrap = false
+  pin(1, { raw = "foo" })
+  child.api.nvim_win_set_cursor(0, { 1, far })
+  child.cmd("normal! zs")
+
+  MiniTest.expect.equality(spans(), {})
+end
+
+T["a long wrapped line is drawn where smooth scrolling shows it"] = function()
+  child.lua("vim.api.nvim_buf_set_lines(0, 0, -1, false, { 'top', _G.long_line(...) })", { 100000, { 5, 2000 }, "foo" })
+  child.wo.smoothscroll = true
+  pin(1, { raw = "foo" })
+  child.cmd("normal! 2G")
+  child.cmd([[execute "normal! 20\<C-e>"]])
+  local skipcol = child.lua_get("vim.fn.winsaveview().skipcol")
+  MiniTest.expect.equality(skipcol > 5 and skipcol < 2000, true)
+
+  MiniTest.expect.equality(spans(), { { 1, 2000, 2003, "PinWord1" } })
+end
+
+T["cursor word is drawn only in windows that enabled it"] = function()
+  set_lines({ "foo bar foo" })
+  child.lua("require('pinwords').cword_toggle()")
+  local cword_buf = child.api.nvim_get_current_buf()
+
+  MiniTest.expect.equality(spans(), {
+    { 0, 0, 3, "PinWordCword" },
+    { 0, 8, 11, "PinWordCword" },
+  })
+
+  child.cmd("noautocmd new")
+  set_lines({ "foo" })
+  MiniTest.expect.equality(spans(), {})
+  MiniTest.expect.equality(#spans(cword_buf), 2)
+
+  child.cmd("wincmd j")
+  child.api.nvim_win_set_cursor(0, { 1, 4 })
+  child.lua("require('pinwords').flush_cword_timer()")
+  MiniTest.expect.equality(spans(cword_buf), { { 0, 4, 7, "PinWordCword" } })
+end
+
+T["flash is drawn with its group and priority until it expires"] = function()
+  set_lines({ "foo bar" })
+  child.lua("require('pinwords').setup({ flash = { enabled = true, timeout_ms = 60000, priority = 300 } })")
+  pin(1, { raw = "foo" })
+
+  local flashes = {}
+  for _, span in ipairs(child.lua_get("_G.drawn(nil, true)")) do
+    if span[4] == "PinWordFlash" then
+      flashes[#flashes + 1] = span
+    end
+  end
+  MiniTest.expect.equality(flashes, { { 0, 0, 3, "PinWordFlash", 300 } })
+
+  child.lua("require('pinwords.flash').clear_all()")
+  local pin_priority = child.lua_get("require('pinwords.matcher').PIN_PRIORITY")
+  MiniTest.expect.equality(child.lua_get("_G.drawn(nil, true)"), { { 0, 0, 3, "PinWord1", pin_priority } })
+end
+
+T["an invalid pattern warns once and draws nothing"] = function()
+  set_lines({ "foo" })
+  child.lua([[
+    _G.notified = {}
+    vim.notify = function(msg)
+      table.insert(_G.notified, msg)
+    end
+    require("pinwords.state").set_slot(1, {
+      raw = "foo",
+      pattern = "\\V\\c\\%[",
+      hl_group = "PinWord1",
+      whole_word = false,
+      case_sensitive = false,
+    })
+  ]])
+
+  MiniTest.expect.equality(spans(), {})
+  MiniTest.expect.equality(spans(), {})
+  local notified = child.lua_get("_G.notified")
+  MiniTest.expect.equality(#notified, 1)
+  MiniTest.expect.equality(notified[1]:find("invalid pattern", 1, true) ~= nil, true)
+end
+
+T["nothing is drawn when nothing is pinned"] = function()
+  set_lines({ "foo" })
+  MiniTest.expect.equality(drawn(), {})
+end
+
+T["pinned words change the attributes on screen"] = function()
+  set_lines({ "foo bar" })
+  pin(1, { raw = "foo" })
+
+  local attr = child.get_screenshot().attr[1]
+  MiniTest.expect.equality(attr[1] ~= attr[5], true)
+  MiniTest.expect.equality(attr[1], attr[3])
+  MiniTest.expect.equality(attr[4], attr[5])
 end
 
 return T

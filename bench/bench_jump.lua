@@ -1,6 +1,5 @@
 local h = require("bench.bench_helpers")
 local jump = require("pinwords.jump")
-local matcher = require("pinwords.matcher")
 local pattern = require("pinwords.pattern")
 local state = require("pinwords.state")
 
@@ -96,8 +95,6 @@ function M.run()
     require("pinwords").setup({ slots = num_slots })
     h.setup_buffer_with_content()
     h.fill_slots(num_slots)
-    local win = vim.api.nvim_get_current_win()
-    matcher.reapply_all_for_window(win)
     vim.api.nvim_win_set_cursor(0, { 1, 0 })
 
     local stats = h.measure(function()

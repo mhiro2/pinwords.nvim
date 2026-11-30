@@ -81,19 +81,16 @@ end
 local function clear_window(win)
   clear_timer(win)
 
-  local win_state = state.get_win_state(win)
-  local cword_state = win_state.cword or { enabled = false }
-
-  if cword_state.match_id then
-    matcher.delete_match_id_for_window(win, cword_state.match_id)
+  local win_state = state.find_win_state(win)
+  local had_pattern = win_state and win_state.cword.pattern ~= nil
+  if win_state then
+    win_state.cword.pattern = nil
+    win_state.cword.enabled = false
   end
-
-  cword_state.match_id = nil
-  cword_state.pattern = nil
-  cword_state.enabled = false
-  win_state.cword = cword_state
-  state.set_win_state(win, win_state)
   enabled_wins[win] = nil
+  if had_pattern then
+    matcher.refresh_window(win)
+  end
 end
 
 ---@param win integer
@@ -101,30 +98,17 @@ end
 local function update_for_window(win)
   local win_state = state.get_win_state(win)
   local cword_state = win_state.cword
-  if type(cword_state) ~= "table" or not cword_state.enabled then
+  if not cword_state.enabled then
     return
   end
 
   local pattern_text = get_cword_pattern_for_window(win)
-
   if cword_state.pattern == pattern_text then
     return
   end
 
-  if pattern_text then
-    local id = matcher.apply_cword_for_window(win, cword_state.match_id, pattern_text)
-    cword_state.match_id = id
-    cword_state.pattern = pattern_text
-  else
-    if cword_state.match_id then
-      matcher.delete_match_id_for_window(win, cword_state.match_id)
-    end
-    cword_state.match_id = nil
-    cword_state.pattern = nil
-  end
-
-  win_state.cword = cword_state
-  state.set_win_state(win, win_state)
+  cword_state.pattern = pattern_text
+  matcher.refresh_window(win)
 end
 
 ---@class PinwordsCwordRuntimeSetupOpts
@@ -234,22 +218,14 @@ function M.toggle(win)
     return
   end
 
-  local win_state = state.get_win_state(win)
-  local cword_state = win_state.cword or { enabled = false }
-  local was_enabled = cword_state.enabled
-  cword_state.enabled = not cword_state.enabled
-
-  if not was_enabled and cword_state.enabled then
-    enabled_wins[win] = true
-    win_state.cword = cword_state
-    state.set_win_state(win, win_state)
-    update_for_window(win)
+  if M.is_enabled(win) then
+    clear_window(win)
     return
   end
 
-  if was_enabled and not cword_state.enabled then
-    clear_window(win)
-  end
+  state.get_win_state(win).cword.enabled = true
+  enabled_wins[win] = true
+  update_for_window(win)
 end
 
 ---@return nil

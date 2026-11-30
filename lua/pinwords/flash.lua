@@ -1,3 +1,5 @@
+local matcher = require("pinwords.matcher")
+
 local M = {}
 
 ---@class PinwordsFlashConfig
@@ -7,7 +9,6 @@ local M = {}
 ---@field priority integer
 
 ---@class PinwordsFlashWinState
----@field match_id integer|nil
 ---@field timer uv.uv_timer_t|nil
 
 ---@type PinwordsFlashConfig
@@ -39,26 +40,6 @@ local function stop_timer(timer)
 end
 
 ---@param win integer
----@param fn fun(): any
----@return any
-local function with_win(win, fn)
-  return vim.api.nvim_win_call(win, fn)
-end
-
----@param win integer
----@param match_id integer
----@return nil
-local function delete_match_id(win, match_id)
-  if not vim.api.nvim_win_is_valid(win) then
-    return
-  end
-
-  pcall(with_win, win, function()
-    vim.fn.matchdelete(match_id)
-  end)
-end
-
----@param win integer
 ---@return nil
 local function clear_window(win)
   local win_state = win_states[win]
@@ -66,10 +47,7 @@ local function clear_window(win)
     return
   end
 
-  if type(win_state.match_id) == "number" then
-    delete_match_id(win, win_state.match_id)
-  end
-
+  matcher.clear_flash(win)
   stop_timer(win_state.timer)
   win_states[win] = nil
 end
@@ -86,13 +64,12 @@ function M.setup(cfg)
   end
 end
 
+---Briefly highlight `pattern` in `win`.
 ---@param win integer
 ---@param pattern string
----@param hl_group? string
----@param priority? integer
----@param timeout_ms? integer
+---@param raw? string pinned text the pattern was built from
 ---@return nil
-function M.flash_pattern(win, pattern, hl_group, priority, timeout_ms)
+function M.flash_pattern(win, pattern, raw)
   if not config.enabled then
     return
   end
@@ -105,30 +82,16 @@ function M.flash_pattern(win, pattern, hl_group, priority, timeout_ms)
 
   clear_window(win)
 
-  local group = hl_group or config.hl_group
-  local flash_priority = priority or config.priority
-  local duration = timeout_ms or config.timeout_ms
-
-  local ok_match, match_id = pcall(with_win, win, function()
-    return vim.fn.matchadd(group, pattern, flash_priority)
-  end)
-  if not ok_match or type(match_id) ~= "number" then
-    return
-  end
-
   local ok_timer, timer = pcall(vim.uv.new_timer)
   if not ok_timer or not timer then
-    delete_match_id(win, match_id)
     return
   end
 
-  win_states[win] = {
-    match_id = match_id,
-    timer = timer,
-  }
+  matcher.set_flash(win, { group = config.hl_group, pattern = pattern, raw = raw, priority = config.priority })
+  win_states[win] = { timer = timer }
 
   timer:start(
-    duration,
+    config.timeout_ms,
     0,
     vim.schedule_wrap(function()
       local win_state = win_states[win]

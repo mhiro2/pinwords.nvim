@@ -100,7 +100,7 @@ function M.fill_slots(n)
   state.flush_sync()
 end
 
---- Close extra windows, clear matches and state.
+--- Close extra windows and clear state.
 function M.teardown()
   local wins = vim.api.nvim_list_wins()
   for i = #wins, 2, -1 do
@@ -108,7 +108,6 @@ function M.teardown()
       vim.api.nvim_win_close(wins[i], true)
     end
   end
-  vim.fn.clearmatches()
   require("pinwords.state").clear_all()
   require("pinwords.state").flush_sync()
 end

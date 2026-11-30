@@ -1,41 +1,32 @@
 local M = {}
 
 -- Per-window ephemeral state lives in this module-local table (never persisted
--- across sessions). Entries are dropped on WinClosed via M.clear. Keeping this
--- in-memory avoids the VimL<->Lua (de)serialization that window variables incur
--- and matches the storage mechanism used by the cword runtime and flash.
+-- across sessions). Entries are dropped on WinClosed via M.clear.
 ---@type table<integer, PinwordsWinState>
 local win_states = {}
 
 ---@param win integer
 ---@return PinwordsWinState
-local function ensure_win_state(win)
+function M.get(win)
   local win_state = win_states[win]
-
   if type(win_state) ~= "table" then
-    win_state = { match_ids = {}, cword = { enabled = false } }
+    win_state = {}
     win_states[win] = win_state
   end
-
-  if type(win_state.match_ids) ~= "table" then
-    win_state.match_ids = {}
-  end
-
   if type(win_state.cword) ~= "table" then
     win_state.cword = { enabled = false }
   end
-
   if win_state.cword.enabled == nil then
     win_state.cword.enabled = false
   end
-
   return win_state
 end
 
+---Look up a window's state without creating it.
 ---@param win integer
----@return PinwordsWinState
-function M.get(win)
-  return ensure_win_state(win)
+---@return PinwordsWinState|nil
+function M.find(win)
+  return win_states[win]
 end
 
 -- Stored by reference (no copy) to keep the get/mutate/set round-trip on the

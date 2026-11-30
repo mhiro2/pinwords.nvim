@@ -222,11 +222,11 @@ T["cword drops a pending update when its window closes"] = function()
   MiniTest.expect.equality(#timers, 1)
   MiniTest.expect.equality(timers[1].closed, false)
 
-  local orig_apply = matcher.apply_cword_for_window
-  local applied = 0
-  matcher.apply_cword_for_window = function(...)
-    applied = applied + 1
-    return orig_apply(...)
+  local orig_refresh = matcher.refresh_window
+  local refreshed = 0
+  matcher.refresh_window = function(...)
+    refreshed = refreshed + 1
+    return orig_refresh(...)
   end
 
   local ok, err = pcall(function()
@@ -238,16 +238,16 @@ T["cword drops a pending update when its window closes"] = function()
       MiniTest.expect.equality(notified, {})
     end)
   end)
-  matcher.apply_cword_for_window = orig_apply
+  matcher.refresh_window = orig_refresh
   if not ok then
     error(err)
   end
 
-  MiniTest.expect.equality(applied, 0)
+  MiniTest.expect.equality(refreshed, 0)
   MiniTest.expect.equality(timers[1].closed, true)
   local dropped = state.get_win_state(win2)
   MiniTest.expect.equality(dropped.cword.enabled, false)
-  MiniTest.expect.equality(dropped.cword.match_id, nil)
+  MiniTest.expect.equality(dropped.cword.pattern, nil)
 end
 
 T["cword handles invalid window IDs safely"] = function()

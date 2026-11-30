@@ -13,7 +13,7 @@ local M = {}
 ---@return nil
 local function clear_slot(slot)
   state.clear_slot(slot)
-  matcher.clear_slot_globally(slot)
+  matcher.refresh()
 end
 
 ---@return PinwordsPickerItem[]
@@ -104,7 +104,7 @@ end
 ---@return nil
 function M.clear_all()
   state.clear_all()
-  matcher.clear_all_globally()
+  matcher.refresh()
   M.notify_cleared_all()
 end
 

@@ -86,7 +86,8 @@ FLASH FEEDBACK                                          *pinwords-flash-feedback
     Highlight group used for flash (default: PinWordFlash).
 
   priority:
-    Match priority for flash highlighting.
+    Extmark priority of the flash highlight. Pinned words are drawn at 210
+    and the cursor word at 205, so the default keeps the flash on top.
 
 COMMANDS                                                       *pinwords-commands*
 
@@ -258,6 +259,12 @@ HIGHLIGHTS                                                     *pinwords-highlig
   Groups you define yourself (e.g. via |nvim_set_hl()|) are preserved. Groups
   defined by the plugin are refreshed whenever |pinwords.setup()| is called
   again or the colorscheme changes.
+
+  Highlights are drawn by a decoration provider as extmarks with priority 210
+  for pinned words and 205 for the cursor word, above treesitter, semantic
+  tokens, diagnostics and LSP references (|vim.hl.priorities|). 'hlsearch' and
+  the Visual selection still show on top. Only the part of a line Neovim is
+  drawing is searched, so very long lines (e.g. minified files) stay fast.
 
 GREP INTEGRATION                                              *pinwords-grep*
 
