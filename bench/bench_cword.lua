@@ -25,6 +25,24 @@ function M.run()
     stats = stats,
   })
 
+  -- Time from a cursor move to the cursor word following it, as a user sees it.
+  local state = require("pinwords.state")
+  local win = vim.api.nvim_get_current_win()
+  local latency = h.measure(function()
+    local before = state.get_win_state(win).cword.pattern
+    col = col == 0 and 11 or 0
+    vim.api.nvim_win_set_cursor(0, { 1, col })
+    vim.api.nvim_exec_autocmds("CursorMoved", {})
+    vim.wait(1000, function()
+      return state.get_win_state(win).cword.pattern ~= before
+    end, 1)
+  end, 20)
+
+  table.insert(results, {
+    name = "cword latency after CursorMoved",
+    stats = latency,
+  })
+
   pinwords.cword_toggle()
   h.teardown()
   return results
