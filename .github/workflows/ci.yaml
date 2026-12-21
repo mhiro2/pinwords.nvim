@@ -77,7 +77,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Set up Neovim
-        uses: rhysd/action-setup-vim@v1.6.1
+        uses: rhysd/action-setup-vim@v1.6.2
         with:
           neovim: true
           version: ${{ matrix.nvim_version }}
