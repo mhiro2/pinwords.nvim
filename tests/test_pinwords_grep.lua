@@ -996,6 +996,48 @@ T["grep matches what the highlight matches next to multibyte and symbol neighbou
   end)
 end
 
+local function test_custom_iskeyword_grep(backend)
+  -- A custom 'iskeyword' may treat underscores as separators.
+  helpers.setup_buffer({ "foo_bar", "bar_foo", "foo", "xfoo", "foox" })
+  vim.bo.iskeyword = "@,48-57"
+  local pinwords = require("pinwords")
+  pinwords.set(1)
+  local slots = pinwords.list()
+  MiniTest.expect.equality(slots[1].raw, "foo")
+
+  with_project({ ["a.txt"] = { "foo_bar", "bar_foo", "foo", "xfoo", "foox" } }, function(root)
+    git_init(root)
+    local expected = { "a.txt:1:1:foo_bar", "a.txt:2:5:bar_foo", "a.txt:3:1:foo" }
+    with_backends({ rg = backend == "rg", git = backend == "git" }, function()
+      MiniTest.expect.equality(run_real_grep(root, slots), expected)
+    end)
+  end)
+end
+
+T["ripgrep does not drop matches when ASCII word characters are excluded from iskeyword"] = function()
+  require_rg()
+  test_custom_iskeyword_grep("rg")
+end
+
+T["picker pattern does not drop matches when ASCII word characters are excluded from iskeyword"] = function()
+  require_rg()
+  vim.bo.iskeyword = "@,48-57"
+  local slots = { [1] = pinned("foo", { whole_word = true, case_sensitive = false }) }
+  with_project({ ["a.txt"] = { "foo_bar", "bar_foo", "foo" } }, function(root)
+    local result = vim
+      .system({ "rg", "--smart-case", "-n", "--no-filename", "-e", grep.build_rg_pattern(slots, nil), "a.txt" }, {
+        cwd = root,
+        text = true,
+      })
+      :wait()
+    MiniTest.expect.equality(result.stdout, "1:foo_bar\n2:bar_foo\n3:foo\n")
+  end)
+end
+
+T["git grep does not drop matches when ASCII word characters are excluded from iskeyword"] = function()
+  test_custom_iskeyword_grep("git")
+end
+
 T["grep, highlight, and jump agree for a slot pinned under another iskeyword"] = function()
   require_rg()
 

@@ -18,9 +18,16 @@ local RG_META = "[%.%+%*%?%^%$%(%)%[%]%{%}%|\\]"
 ---@field left_boundary boolean
 ---@field right_boundary boolean
 
----`git grep -w` and ripgrep's ASCII `(?-u:\b)` recognize only ASCII letters,
----digits and `_` as word characters, so a backend boundary is used only next to
----an endpoint of that kind.
+---`git grep -w` and ripgrep's ASCII `(?-u:\b)` recognize ASCII letters,
+---digits and `_` as word characters. A backend boundary is safe only when
+---the current buffer also considers every ASCII word character a keyword:
+---otherwise, e.g. an underscore excluded from 'iskeyword' can be a valid
+---Vim boundary which the backend would discard.
+---@return boolean
+local function ascii_boundaries_are_safe()
+  return vim.fn.match("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_", [[\m^\k\+$]]) == 0
+end
+
 ---@param char string
 ---@return boolean
 local function is_ascii_word_char(char)
@@ -176,20 +183,23 @@ local RG_ASCII_BOUNDARY = "(?-u:\\b)"
 
 ---The ripgrep pattern is a pre-filter for the fallback and the whole query for
 ---picker backends, so it must never be stricter than the highlight. A boundary
----is emitted only next to an ASCII word character, where `(?-u:\b)` agrees with
----Vim; other bounded ends are left to verification. Case sensitivity is always
----explicit because pickers run ripgrep with --smart-case, which would otherwise
----make an all-lowercase case-sensitive term match any case.
+---is emitted only next to an ASCII word character when the current 'iskeyword'
+---makes that pre-filter safe; other bounded ends are left to verification.
+---Case sensitivity is always explicit because pickers run ripgrep with
+---`--smart-case`, which would otherwise make an all-lowercase case-sensitive
+---term match any case.
 ---@param entry PinwordsGrepEntry
 ---@return string
 local function build_rg_term(entry)
   local term = escape_rg(entry.raw)
   local first, last = endpoint_chars(entry.raw)
-  if entry.left_boundary and is_ascii_word_char(first) then
-    term = RG_ASCII_BOUNDARY .. term
-  end
-  if entry.right_boundary and is_ascii_word_char(last) then
-    term = term .. RG_ASCII_BOUNDARY
+  if ascii_boundaries_are_safe() then
+    if entry.left_boundary and is_ascii_word_char(first) then
+      term = RG_ASCII_BOUNDARY .. term
+    end
+    if entry.right_boundary and is_ascii_word_char(last) then
+      term = term .. RG_ASCII_BOUNDARY
+    end
   end
 
   return (entry.case_sensitive and "(?-i:" or "(?i:") .. term .. ")"
@@ -555,21 +565,24 @@ local function inside_git_repo()
   return vim.fs.root(cwd, ".git") ~= nil
 end
 
----True when `git grep -w` reproduces the entry's boundaries exactly: `-w`
----requires a boundary on both ends, so it fits only when both ends need one and
----both are word characters for git.
+---True when `git grep -w` can safely pre-filter the entry: both ends must
+---need boundaries, be ASCII word characters, and the current 'iskeyword'
+---must permit the ASCII pre-filter.
 ---@param entry PinwordsGrepEntry
 ---@return boolean
 local function git_grep_can_use_word_flag(entry)
   local first, last = endpoint_chars(entry.raw)
-  return entry.left_boundary and entry.right_boundary and is_ascii_word_char(first) and is_ascii_word_char(last)
+  return ascii_boundaries_are_safe()
+    and entry.left_boundary
+    and entry.right_boundary
+    and is_ascii_word_char(first)
+    and is_ascii_word_char(last)
 end
 
 ---Build the `git grep` argv for a single pinned entry. `-F` keeps the term a
 ---literal so there is no regex-dialect mismatch, while `-w`/`-i` reproduce the
----slot's whole-word and case sensitivity. `-w` is used only when it matches the
----entry's boundaries exactly; one-sided boundaries are enforced afterwards by
----`expand_line_matches`, since `-w` cannot express them. `-z` separates the path,
+---slot's whole-word and case sensitivity. `-w` is used only when it cannot
+---discard matches; boundaries are enforced afterwards by `expand_line_matches`. `-z` separates the path,
 ---line and column with NUL and prints paths verbatim instead of quoting
 ---non-ASCII names. `--untracked --exclude-standard` mirrors ripgrep: search
 ---tracked files plus untracked files that are not gitignored.
