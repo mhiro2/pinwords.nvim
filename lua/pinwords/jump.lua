@@ -146,23 +146,23 @@ end
 
 ---@class PinwordsJumpPlan
 ---@field idx? PinwordsJumpIndex absent when every slot needs regex search
----@field hit_lists PinwordsJumpHits[]
+---@field literals PinwordsJumpLiteral[]
 ---@field patterns string[] slots left to regex search
 
 ---@param entries PinwordsSlot[]
 ---@return PinwordsJumpPlan
 local function plan(entries)
-  local literal, patterns = {}, {}
+  local literals, patterns = {}, {}
   for _, entry in ipairs(entries) do
-    local spec = index.literal_spec(entry)
-    if spec then
-      literal[#literal + 1] = { entry = entry, spec = spec }
+    local literal = index.literal(entry)
+    if literal then
+      literals[#literals + 1] = literal
     else
       patterns[#patterns + 1] = entry.pattern
     end
   end
-  if #literal == 0 then
-    return { hit_lists = {}, patterns = patterns }
+  if #literals == 0 then
+    return { literals = literals, patterns = patterns }
   end
 
   local idx = index.get(vim.api.nvim_get_current_buf())
@@ -171,64 +171,56 @@ local function plan(entries)
     pinned[index.key(entry)] = true
   end
   index.retain(idx, pinned)
+  return { idx = idx, literals = literals, patterns = patterns }
+end
 
-  local hit_lists = {}
-  for _, item in ipairs(literal) do
-    local hits = index.hits(idx, item.entry, item.spec)
-    if hits then
-      hit_lists[#hit_lists + 1] = hits
-    else
-      patterns[#patterns + 1] = item.entry.pattern
+---Whether a search from `cursor` reaches position `a` before `b`. Positions up
+---to and including the cursor are reached only after wrapping around the buffer
+---edge.
+---@param a integer[]
+---@param b integer[]
+---@param cursor integer[]
+---@param direction "forward"|"backward"
+---@return boolean
+local function is_nearer(a, b, cursor, direction)
+  local function is_ahead(from, to)
+    if from[1] == to[1] then
+      return direction == "forward" and from[2] < to[2] or direction == "backward" and from[2] > to[2]
     end
+    return (from[1] < to[1]) == (direction == "forward")
   end
-  return { idx = idx, hit_lists = hit_lists, patterns = patterns }
+
+  local a_ahead, b_ahead = is_ahead(cursor, a), is_ahead(cursor, b)
+  if a_ahead ~= b_ahead then
+    return a_ahead
+  end
+  return is_ahead(a, b)
 end
 
 ---@param jump_plan PinwordsJumpPlan
 ---@param direction "forward"|"backward"
 ---@return integer[]|nil pos 1-based line and 0-based byte column
 local function find_next_pos(jump_plan, direction)
-  local forward = direction == "forward"
-  local idx = jump_plan.idx
-  if not idx then
-    local pos = regex_next_pos(direction, jump_plan.patterns)
-    return pos and { pos[1], pos[2] - 1 }
-  end
-
-  local cursor_pos = vim.api.nvim_win_get_cursor(0)
-  local cursor = index.offset_of(idx, cursor_pos[1], cursor_pos[2])
-
-  -- Distance travelled from the cursor, counting a wrap around the buffer
-  -- edge; a hit at the cursor itself is reached only after a full wrap.
-  local total = #idx.text + 1
-  local function distance(offset)
-    local d = forward and offset - cursor or cursor - offset
-    return d > 0 and d or d + total
-  end
+  local cursor = vim.api.nvim_win_get_cursor(0)
+  local patterns = vim.list_slice(jump_plan.patterns)
 
   local best
-  for _, hits in ipairs(jump_plan.hit_lists) do
-    local offset = index.next_hit(idx, hits, cursor, forward)
-    if offset and (not best or distance(offset) < distance(best)) then
-      best = offset
+  if jump_plan.idx then
+    local unsupported
+    best, unsupported = index.next_match(jump_plan.idx, jump_plan.literals, cursor, direction == "forward")
+    for _, literal in ipairs(unsupported) do
+      patterns[#patterns + 1] = literal.pattern
     end
   end
 
-  if #jump_plan.patterns > 0 then
-    local pos = regex_next_pos(direction, jump_plan.patterns)
-    if pos then
-      local offset = index.offset_of(idx, pos[1], pos[2] - 1)
-      if not best or distance(offset) < distance(best) then
-        best = offset
-      end
+  if #patterns > 0 then
+    local found = regex_next_pos(direction, patterns)
+    local pos = found and { found[1], found[2] - 1 }
+    if pos and (not best or is_nearer(pos, best, cursor, direction)) then
+      best = pos
     end
   end
-
-  if not best then
-    return nil
-  end
-  local lnum, col = index.position_of(idx, best)
-  return { lnum, col }
+  return best
 end
 
 ---@param direction "forward"|"backward"

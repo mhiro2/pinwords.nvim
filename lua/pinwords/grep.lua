@@ -247,10 +247,27 @@ function M.build_rg_pattern(slots, slot)
   return build_rg_pattern_from_entries(collect_entries(slots, slot))
 end
 
+---Publish results to quickfix. Files are passed as buffer numbers, resolved once
+---per file: given a name, Neovim looks the buffer up again for every entry. The
+---name is kept only where the buffer goes by another one, e.g. a hard link to an
+---open file, so the list still shows the path that matched.
 ---@param title string
 ---@param items vim.quickfix.entry[]
 ---@return nil
 local function open_quickfix(title, items)
+  local files = {}
+  for _, item in ipairs(items) do
+    local name = item.filename
+    local file = files[name]
+    if not file then
+      local bufnr = vim.fn.bufadd(name)
+      file = { bufnr = bufnr, filename = vim.api.nvim_buf_get_name(bufnr) ~= name and name or nil }
+      files[name] = file
+    end
+    item.bufnr = file.bufnr
+    item.filename = file.filename
+  end
+
   vim.fn.setqflist({}, " ", {
     title = title,
     items = items,

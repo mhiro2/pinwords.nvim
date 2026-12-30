@@ -57,7 +57,8 @@ end
 
 ---Replace backend discovery and process execution for the fallback. Each
 ---vim.system call is recorded and answered by `respond`; quickfix writes and
----`:copen` are recorded instead of applied.
+---`:copen` are recorded instead of applied. Recorded items name their file, so
+---expectations do not depend on buffer numbers.
 ---@param opts { executables: table<string, boolean>, respond?: fun(argv: string[], on_exit: fun(result: table)) }
 ---@param fn fun(captured: { argvs: string[][], opts: table[], qf: table[], opened: integer })
 local function with_stubbed_backends(opts, fn)
@@ -89,6 +90,10 @@ local function with_stubbed_backends(opts, fn)
     cb()
   end
   vim.fn.setqflist = function(_list, action, what)
+    for _, item in ipairs(what.items) do
+      item.filename = item.filename or vim.api.nvim_buf_get_name(item.bufnr)
+      item.bufnr = nil
+    end
     captured.qf[#captured.qf + 1] = { action = action, what = what }
   end
   vim.api.nvim_cmd = function(cmd, _opts)
@@ -482,6 +487,48 @@ T["fallback grep prefers ripgrep and resolves results against the search cwd"] =
       },
     })
     MiniTest.expect.equality(captured.opened, 1)
+  end)
+end
+
+T["grep results open the project's files without moving their last cursor"] = function()
+  with_project({ ["a.txt"] = { "x", "foo", "y foo" }, ["dir/b [1].txt"] = { "foo" } }, function(root)
+    vim.cmd("edit a.txt")
+    vim.api.nvim_win_set_cursor(0, { 3, 0 })
+    local buf = vim.api.nvim_get_current_buf()
+    vim.cmd("enew")
+
+    with_stubbed_backends({
+      executables = { rg = true },
+      respond = respond_with(
+        rg_line("a.txt", 2, 1, "foo") .. rg_line("dir/b [1].txt", 1, 1, "foo") .. rg_line("a.txt", 3, 3, "y foo")
+      ),
+    }, function(captured)
+      grep._fallback_grep({ [1] = slot_entry(1, "foo", "\\V\\cfoo") }, nil)
+      local names = vim.tbl_map(function(item)
+        return vim.fn.resolve(item.filename)
+      end, captured.qf[1].what.items)
+      MiniTest.expect.equality(names, { root .. "/a.txt", root .. "/dir/b [1].txt", root .. "/a.txt" })
+    end)
+
+    MiniTest.expect.equality(vim.fn.getbufinfo(buf)[1].lnum, 3)
+    vim.api.nvim_buf_delete(buf, { force = true })
+  end)
+end
+
+T["grep results keep the matched path of a hard link to an open file"] = function()
+  with_project({ ["a.txt"] = { "foo" } }, function(root)
+    vim.uv.fs_link(root .. "/a.txt", root .. "/b.txt")
+    vim.cmd("edit a.txt")
+    local buf = vim.api.nvim_get_current_buf()
+
+    with_stubbed_backends(
+      { executables = { rg = true }, respond = respond_with(rg_line("b.txt", 1, 1, "foo")) },
+      function(captured)
+        grep._fallback_grep({ [1] = slot_entry(1, "foo", "\\V\\cfoo") }, nil)
+        MiniTest.expect.equality(captured.qf[1].what.items[1].filename, from_cwd("b.txt"))
+      end
+    )
+    vim.api.nvim_buf_delete(buf, { force = true })
   end)
 end
 

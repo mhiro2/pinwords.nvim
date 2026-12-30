@@ -61,14 +61,15 @@ local function bench_large(name, target_lines, words, cursor, jump_fn)
   return { name = name, stats = stats }
 end
 
----First jump after an edit, which re-indexes the buffer.
+---First jump after an edit, which re-indexes the edited lines.
 ---@param name string
+---@param target_line integer
 ---@param words { raw: string, case_sensitive: boolean }[]
 ---@return { name: string, stats: table }
-local function bench_first_jump(name, words)
+local function bench_first_jump(name, target_line, words)
   h.teardown()
   require("pinwords").setup({})
-  setup_large_buffer({ LARGE_LINES / 2 })
+  setup_large_buffer({ target_line })
   pin_words(words)
 
   local stats = h.measure(
@@ -149,8 +150,9 @@ function M.run()
     bench_large("jump.next  " .. large .. " slots=9 sparse", { LARGE_LINES / 2 }, nine, { 1, 0 }, jump.next)
   )
   table.insert(results, bench_large("jump.next  " .. large .. " slots=9 no match", {}, nine, { 1, 0 }, jump.next))
-  table.insert(results, bench_first_jump("jump.next  " .. large .. " slots=1 after edit", { target }))
-  table.insert(results, bench_first_jump("jump.next  " .. large .. " slots=9 after edit", nine))
+  table.insert(results, bench_first_jump("jump.next  " .. large .. " slots=1 after edit", LARGE_LINES / 2, { target }))
+  table.insert(results, bench_first_jump("jump.next  " .. large .. " slots=9 after edit", LARGE_LINES / 2, nine))
+  table.insert(results, bench_first_jump("jump.next  " .. large .. " slots=9 after edit near", 10, nine))
 
   vim.notify = orig_notify
   h.teardown()
