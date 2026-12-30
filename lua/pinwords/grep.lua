@@ -258,115 +258,12 @@ local function open_quickfix(title, items)
   vim.api.nvim_cmd({ cmd = "copen" }, {})
 end
 
----Backend flags are only a pre-filter: `git grep -w` cannot express one-sided
----boundaries and judges words by ASCII alone, and a ripgrep boundary is omitted
----next to non-ASCII endpoints. Each result is therefore checked with the same
----Vim pattern the highlight uses, so grep reports exactly what would be
----highlighted under the current 'iskeyword', including multibyte neighbours and
----case folding.
----@param entry PinwordsGrepEntry
----@return vim.regex|nil regex, string pattern_text
-local function entry_regex(entry)
-  local pattern_text = build_vim_pattern(entry)
-  local ok, regex = pcall(vim.regex, pattern_text)
-  return ok and regex or nil, pattern_text
-end
-
----@param entries PinwordsGrepEntry[]
----@return boolean
-local function entries_need_verification(entries)
-  for _, entry in ipairs(entries) do
-    if entry.left_boundary or entry.right_boundary then
-      return true
-    end
-  end
-  return false
-end
-
----Compile the entry's pattern anchored at a byte column, so a result can be
----checked at exactly the position the backend reported while the rest of the
----line still provides context for `\<` and `\>`. `\%<n>c` counts bytes, which is
----what quickfix columns are.
----@param pattern_text string
----@param col integer
----@param cache table<string, vim.regex|false>
----@return vim.regex|nil
-local function anchored_regex(pattern_text, col, cache)
-  local key = pattern_text .. "\0" .. col
-  local cached = cache[key]
-  if cached ~= nil then
-    return cached or nil
-  end
-
-  -- The pattern always begins with the four-byte `\V\c` / `\V\C` prefix.
-  local anchored = pattern_text:sub(1, 4) .. ("\\%%%dc"):format(col) .. pattern_text:sub(5)
-  local ok, regex = pcall(vim.regex, anchored)
-  cache[key] = ok and regex or false
-  return ok and regex or nil
-end
-
----Keep the results that at least one pinned entry really matches. A result is
----kept at its own column when the match starts there, so several matches on one
----line stay distinct; otherwise the column moves to the line's first match,
----which is what the single-column backends report. Results are visited in
----backend order, and duplicates produced by that move are dropped.
----@param entries PinwordsGrepEntry[]
----@param items vim.quickfix.entry[]
----@return vim.quickfix.entry[]
-local function verify_items(entries, items)
-  if not entries_need_verification(entries) then
-    return items
-  end
-
-  local verifiers = {}
-  for _, entry in ipairs(entries) do
-    -- An entry with no usable pattern accepts its results unchecked, so one such
-    -- entry does not disable verification for the others.
-    local regex, pattern_text = entry_regex(entry)
-    verifiers[#verifiers + 1] = { regex = regex, pattern_text = pattern_text }
-  end
-
-  local anchored_cache = {}
-  local seen = {}
-  local out = {}
-
-  for _, item in ipairs(items) do
-    local col
-    for _, verifier in ipairs(verifiers) do
-      if not verifier.regex then
-        col = item.col
-        break
-      end
-
-      local anchored = anchored_regex(verifier.pattern_text, item.col, anchored_cache)
-      if anchored and anchored:match_str(item.text) then
-        col = item.col
-        break
-      end
-
-      local match_start = verifier.regex:match_str(item.text)
-      if match_start and not col then
-        col = match_start + 1
-      end
-    end
-
-    if col then
-      item.col = col
-      local key = ("%s:%d:%d"):format(item.filename, item.lnum, col)
-      if not seen[key] then
-        seen[key] = true
-        out[#out + 1] = item
-      end
-    end
-  end
-
-  return out
-end
-
----`git grep --column` reports only the first match on a line, while ripgrep
----and vimgrep report every match. Expand each reported line into one result per
----match of the entry's Vim pattern, which also drops lines that the pattern does
----not really match.
+---Expand each reported line into one result per match of the entry's Vim
+---pattern. The backends only pre-filter lines: `git grep --column` reports just
+---the first match on a line, ripgrep skips a match that overlaps an earlier
+---candidate, and either may ignore a word boundary it cannot express. The
+---results are therefore what a search for the slot's pattern would find under
+---the current 'iskeyword'.
 ---@param entry PinwordsGrepEntry
 ---@param items vim.quickfix.entry[]
 ---@return vim.quickfix.entry[]
@@ -377,7 +274,9 @@ local function expand_line_matches(entry, items)
   for _, item in ipairs(items) do
     local start = 0
     while true do
-      local ok, found = pcall(vim.fn.matchstrpos, item.text, pattern_text, start)
+      -- Without a count, matchstrpos() cuts the text at `start` and `\<` no longer
+      -- sees the character before it.
+      local ok, found = pcall(vim.fn.matchstrpos, item.text, pattern_text, start, 1)
       if not ok then
         -- Keep the backend's result when the pattern cannot be checked.
         out[#out + 1] = item
@@ -418,6 +317,29 @@ local function sort_and_dedup_items(items)
       out[#out + 1] = item
     end
   end
+  return out
+end
+
+---Expand ripgrep results, which cover every entry at once and list a line once
+---per candidate. Lines stay in ripgrep's output order.
+---@param entries PinwordsGrepEntry[]
+---@param items vim.quickfix.entry[]
+---@return vim.quickfix.entry[]
+local function expand_rg_results(entries, items)
+  local out = {}
+  local previous
+
+  for _, item in ipairs(items) do
+    if not previous or previous.lnum ~= item.lnum or previous.filename ~= item.filename then
+      local matches = {}
+      for _, entry in ipairs(entries) do
+        vim.list_extend(matches, expand_line_matches(entry, { item }))
+      end
+      vim.list_extend(out, sort_and_dedup_items(matches))
+    end
+    previous = item
+  end
+
   return out
 end
 
@@ -508,9 +430,7 @@ local function handle_rg_result(result, entries, cwd)
     return
   end
 
-  -- ripgrep may return matches that satisfy the pattern but not the slot's word
-  -- boundaries, e.g. next to a non-ASCII endpoint where no boundary was emitted.
-  local items = verify_items(entries, parse_null_output(result.stdout or "", cwd, RG_POSITION))
+  local items = expand_rg_results(entries, parse_null_output(result.stdout or "", cwd, RG_POSITION))
   if #items == 0 then
     vim.notify("pinwords: grep found no matches", vim.log.levels.INFO)
     return
@@ -582,10 +502,10 @@ end
 ---Build the `git grep` argv for a single pinned entry. `-F` keeps the term a
 ---literal so there is no regex-dialect mismatch, while `-w`/`-i` reproduce the
 ---slot's whole-word and case sensitivity. `-w` is used only when it cannot
----discard matches; boundaries are enforced afterwards by `expand_line_matches`. `-z` separates the path,
----line and column with NUL and prints paths verbatim instead of quoting
----non-ASCII names. `--untracked --exclude-standard` mirrors ripgrep: search
----tracked files plus untracked files that are not gitignored.
+---discard matches; boundaries are enforced afterwards by `expand_line_matches`.
+---`-z` separates the path, line and column with NUL and prints paths verbatim
+---instead of quoting non-ASCII names. `--untracked --exclude-standard` mirrors
+---ripgrep: search tracked files plus untracked files that are not gitignored.
 ---@param entry PinwordsGrepEntry
 ---@return string[]
 local function build_git_grep_cmd(entry)

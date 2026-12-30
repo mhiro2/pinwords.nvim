@@ -1038,6 +1038,56 @@ T["git grep does not drop matches when ASCII word characters are excluded from i
   test_custom_iskeyword_grep("git")
 end
 
+T["fallback grep reports matches that overlap a candidate failing the word boundary"] = function()
+  require_rg()
+
+  for _, case in ipairs({
+    -- `foo-bar` in `xfoo-bar` is not a whole word, but the `bar` inside it is.
+    { raws = { "foo-bar", "bar" }, line = "bar xfoo-bar", cols = { 1, 10 } },
+    { raws = { "foo.foo" }, line = "foo.foo xfoo.foo.foo", cols = { 1, 14 } },
+  }) do
+    for _, backend in ipairs({ "rg", "git" }) do
+      vim.bo.iskeyword = "@,48-57"
+      local slots = {}
+      for i, raw in ipairs(case.raws) do
+        slots[i] = pinned(raw, { whole_word = true, case_sensitive = true })
+      end
+
+      with_project({ ["a.txt"] = { case.line } }, function(root)
+        git_init(root)
+        with_backends({ rg = backend == "rg", git = backend == "git" }, function()
+          local items = run_real_grep(root, slots)
+          local expected = vim.tbl_map(function(col)
+            return ("a.txt:1:%d:%s"):format(col, case.line)
+          end, case.cols)
+          table.sort(items)
+          table.sort(expected)
+          MiniTest.expect.equality(items, expected)
+        end)
+      end)
+    end
+  end
+end
+
+T["fallback grep judges a repeated match by the character before it"] = function()
+  require_rg()
+
+  -- Pinned where `-` is not a keyword, so only the start carries a boundary.
+  local slots = { [1] = pinned("foo-", { whole_word = true, case_sensitive = true }) }
+  MiniTest.expect.equality(slots[1].pattern, "\\V\\C\\<foo-")
+
+  for _, backend in ipairs({ "rg", "git" }) do
+    with_project({ ["a.txt"] = { "foo-foo-" } }, function(root)
+      git_init(root)
+      with_backends({ rg = backend == "rg", git = backend == "git" }, function()
+        -- With `-` as a keyword character the second `foo-` no longer starts a word.
+        vim.bo.iskeyword = vim.go.iskeyword .. ",-"
+        MiniTest.expect.equality(run_real_grep(root, slots), { "a.txt:1:1:foo-foo-" })
+      end)
+    end)
+  end
+end
+
 T["grep, highlight, and jump agree for a slot pinned under another iskeyword"] = function()
   require_rg()
 
