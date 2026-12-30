@@ -375,7 +375,8 @@ No additional configuration is needed — if you have a picker enabled for `:Pin
 > slot's highlight pattern, so the quickfix list holds exactly the matches that would
 > be highlighted under the current `iskeyword`. Picker backends receive a ripgrep
 > pattern that may return extra matches next to non-ASCII characters or with a
-> customized `iskeyword` that excludes ASCII word characters, but never fewer.
+> customized `iskeyword` that excludes ASCII word characters, but never misses a
+> matching line.
 ## 🎨 Highlight Groups
 
 ```vim
