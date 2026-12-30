@@ -21,6 +21,7 @@ local bench_modules = {
   "bench.bench_set_clear",
   "bench.bench_jump",
   "bench.bench_cword",
+  "bench.bench_grep",
   "bench.bench_symbol",
   "bench.bench_redraw",
 }
