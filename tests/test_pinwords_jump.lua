@@ -588,6 +588,22 @@ local function expect_jumps_match_searchpos(slot)
   end
 end
 
+---Run fn with the literal index split into chunks of `lines` lines.
+---@param lines integer
+---@param fn fun()
+local function with_chunk_lines(lines, fn)
+  local index = require("pinwords.jump.index")
+  local saved = index.CHUNK_LINES
+  index.CHUNK_LINES = lines
+  index.clear()
+  local ok, err = pcall(fn)
+  index.CHUNK_LINES = saved
+  index.clear()
+  if not ok then
+    error(err, 0)
+  end
+end
+
 ---@param codepoint integer
 ---@return string
 local function u(codepoint)
@@ -636,6 +652,11 @@ for _, case in ipairs(searchpos_cases) do
     local opts = vim.tbl_extend("force", { raw = case[3] }, case[4])
     require("pinwords").set(1, opts)
     expect_jumps_match_searchpos(1)
+    -- Again with matches and context split across chunks.
+    helpers.setup_buffer(vim.list_extend(vim.list_extend({ "", "x" }, case[2]), case[2]))
+    with_chunk_lines(1, function()
+      expect_jumps_match_searchpos(1)
+    end)
   end
 end
 
@@ -679,18 +700,21 @@ T["literal index leaves case folding beyond ASCII to regex search"] = function()
   pinwords.set(3, { raw = "Ärger", case_sensitive = true })
   local slots = pinwords.list()
 
-  MiniTest.expect.equality(index.literal_spec(slots[1]) ~= nil, true)
-  MiniTest.expect.equality(index.literal_spec(slots[2]), nil)
-  MiniTest.expect.equality(index.literal_spec(slots[3]) ~= nil, true)
+  local literal = index.literal(slots[1])
+  MiniTest.expect.equality(literal ~= nil, true)
+  MiniTest.expect.equality(index.literal(slots[2]), nil)
+  MiniTest.expect.equality(index.literal(slots[3]) ~= nil, true)
 
-  local spec = index.literal_spec(slots[1])
   local idx = index.get(vim.api.nvim_get_current_buf())
-  MiniTest.expect.equality(index.hits(idx, slots[1], spec) ~= nil, true)
+  local pos, unsupported = index.next_match(idx, { literal }, { 1, 0 }, true)
+  MiniTest.expect.equality({ pos, unsupported }, { { 1, 0 }, {} })
 
-  -- KELVIN SIGN folds onto "k", so a buffer holding one needs the regex search.
+  -- KELVIN SIGN folds onto "k", so lines holding one need the regex search.
   vim.api.nvim_buf_set_lines(0, 0, -1, false, { "key " .. u(0x212A) .. "ey" })
   idx = index.get(vim.api.nvim_get_current_buf())
-  MiniTest.expect.equality(index.hits(idx, slots[1], spec), nil)
+  pos, unsupported = index.next_match(idx, { literal }, { 1, 0 }, true)
+  MiniTest.expect.equality(pos, nil)
+  MiniTest.expect.equality(unsupported, { literal })
 end
 
 T["literal index drops matches of slots that are no longer pinned"] = function()
@@ -705,8 +729,9 @@ T["literal index drops matches of slots that are no longer pinned"] = function()
   pinwords.jump_next()
 
   local idx = index.get(vim.api.nvim_get_current_buf())
-  MiniTest.expect.equality(idx.hits[old_key], nil)
-  MiniTest.expect.equality(idx.hits[index.key(pinwords.list()[1])] ~= nil, true)
+  local hits = idx.chunks[1].hits
+  MiniTest.expect.equality(hits[old_key], nil)
+  MiniTest.expect.equality(hits[index.key(pinwords.list()[1])] ~= nil, true)
 end
 
 T["clearing every pin releases the literal index"] = function()
@@ -733,6 +758,147 @@ T["jump sees edits made after the previous jump"] = function()
   vim.api.nvim_win_set_cursor(0, { 1, 0 })
   MiniTest.expect.equality(pinwords.jump_next(), true)
   MiniTest.expect.equality(vim.api.nvim_win_get_cursor(0), { 2, 2 })
+end
+
+T["jump reads only the chunks between the cursor and the match"] = function()
+  helpers.setup_buffer(filler_lines(100, { [15] = "foo", [95] = "foo" }))
+  local index = require("pinwords.jump.index")
+  local pinwords = require("pinwords")
+  pinwords.set(1, { raw = "foo" })
+  pinwords.set(2, { raw = "missing" })
+
+  with_chunk_lines(10, function()
+    local function read_chunks()
+      local read = {}
+      for i, chunk in ipairs(index.get(vim.api.nvim_get_current_buf()).chunks) do
+        read[#read + 1] = chunk.text and i or nil
+      end
+      return read
+    end
+
+    MiniTest.expect.equality(pinwords.jump_next(), true)
+    MiniTest.expect.equality(vim.api.nvim_win_get_cursor(0), { 15, 0 })
+    MiniTest.expect.equality(read_chunks(), { 1, 2 })
+
+    -- An edit drops the chunk it touches and keeps the others.
+    vim.api.nvim_buf_set_lines(0, 2, 3, false, { "a", "b" })
+    MiniTest.expect.equality(read_chunks(), { 2 })
+    MiniTest.expect.equality(pinwords.jump_prev(), true)
+    MiniTest.expect.equality(vim.api.nvim_win_get_cursor(0), { 96, 0 })
+  end)
+end
+
+-- Edits through every path that reports changed lines differently.
+local random_edits = {
+  function(line, last, text)
+    vim.api.nvim_buf_set_lines(0, line - 1, last, false, { text, "bar", text })
+  end,
+  function(line, last)
+    vim.api.nvim_buf_set_lines(0, line - 1, last, false, {})
+  end,
+  function(line, _, text)
+    vim.fn.append(line, { text })
+  end,
+  function(line, _, text)
+    vim.fn.setline(line, text)
+  end,
+  function(line, last)
+    vim.cmd(("%dmove %d"):format(line, last))
+  end,
+  function(line, last)
+    vim.cmd(("%d,%dcopy $"):format(line, last))
+  end,
+  function(line, last)
+    vim.cmd(("silent! %d,%djoin"):format(line, last))
+  end,
+  function(line, last)
+    vim.cmd(("silent! %d,%dsubstitute/bar/bar\\rfoo/g"):format(line, last))
+  end,
+  function()
+    vim.cmd("silent! undo")
+  end,
+  function()
+    vim.cmd("silent! undo 0 | silent! redo")
+  end,
+  function()
+    vim.cmd("silent! global/^x/delete _")
+  end,
+  function()
+    vim.cmd("silent! %delete _")
+  end,
+}
+
+T["jump matches searchpos through random edits"] = function()
+  local pinwords = require("pinwords")
+  local texts = { "foo", "x foo bar", "bar", "", "Foo xfoo", "bar foo", "x " .. u(0x212A), "日本 foo" }
+  -- A fixed generator keeps failures reproducible.
+  local seed = 1
+  local function random(n)
+    seed = (seed * 16807) % 2147483647
+    return seed % n + 1
+  end
+
+  pinwords.set(1, { raw = "foo" })
+  pinwords.set(2, { raw = "foo\nbar", whole_word = false })
+  pinwords.set(3, { raw = "k" })
+  pinwords.set(4, { raw = "bar\n\nfoo", whole_word = false, case_sensitive = true })
+
+  helpers.with_notify_override(function()
+    with_chunk_lines(3, function()
+      for step = 1, 1500 do
+        local count = vim.api.nvim_buf_line_count(0)
+        if count < 5 or count > 60 then
+          local lines = {}
+          for i = 1, 30 do
+            lines[i] = texts[random(#texts)]
+          end
+          vim.api.nvim_buf_set_lines(0, 0, -1, false, lines)
+          count = #lines
+        end
+        local line = random(count)
+        local edit = random(#random_edits)
+        random_edits[edit](line, math.min(count, line + random(8) - 1), texts[random(#texts)])
+
+        -- Skip some checks so that several edits reach the index at once.
+        if random(3) > 1 then
+          local slot = random(4)
+          local forward = random(2) == 1
+          line = random(vim.api.nvim_buf_line_count(0))
+          vim.api.nvim_win_set_cursor(0, { line, 0 })
+          local expected = vim.fn.searchpos(pinwords.list()[slot].pattern, forward and "nw" or "nbw")
+          local found = (forward and pinwords.jump_next or pinwords.jump_prev)(slot)
+          local cursor = vim.api.nvim_win_get_cursor(0)
+          local label = ("step %d edit %d slot %d"):format(step, edit, slot)
+          MiniTest.expect.equality({ label, found }, { label, expected[1] > 0 })
+          if found then
+            MiniTest.expect.equality({ label, cursor }, { label, { expected[1], expected[2] - 1 } })
+          end
+        end
+      end
+    end)
+  end)
+end
+
+T["jump sees the new text after the buffer is reloaded"] = function()
+  local path = vim.fn.tempname()
+  vim.fn.writefile({ "foo", "x", "y" }, path)
+  vim.cmd("edit " .. vim.fn.fnameescape(path))
+  local pinwords = require("pinwords")
+  pinwords.set(1, { raw = "foo" })
+  pinwords.jump_next()
+
+  vim.fn.writefile({ "x", "y", "z foo" }, path)
+  vim.cmd("edit!")
+  vim.api.nvim_win_set_cursor(0, { 1, 0 })
+  MiniTest.expect.equality(pinwords.jump_next(), true)
+  MiniTest.expect.equality(vim.api.nvim_win_get_cursor(0), { 3, 2 })
+
+  -- Edits after the reload still reach the index.
+  vim.api.nvim_buf_set_lines(0, 0, 0, false, { "new" })
+  MiniTest.expect.equality(pinwords.jump_next(), true)
+  MiniTest.expect.equality(vim.api.nvim_win_get_cursor(0), { 4, 2 })
+  vim.cmd("bwipeout!")
+  vim.fn.delete(path)
 end
 
 T["jump mixes index and regex slots at window edges"] = function()
